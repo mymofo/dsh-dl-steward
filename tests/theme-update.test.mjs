@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { compareSemVer, parseSemVer, checkForUpdate, UPDATE_REPOSITORY_URL } from '../lib/update-check.js'
+import { compareSemVer, parseSemVer, checkForUpdate, UPDATE_REPOSITORY_URL, UPDATE_NPM_URL } from '../lib/update-check.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const client = fs.readFileSync(path.join(root, 'client.js'), 'utf8')
@@ -32,15 +32,16 @@ function fakeFetch(routes) {
   return fn
 }
 
-test('update check reports a newer GitHub Release without touching the renderer', async () => {
+test('update check reports a newer npm version without touching the renderer', async () => {
   const fetchImpl = fakeFetch({
-    'https://api.github.com/repos/mymofo/dsh-dl-steward/releases/latest': { status: 200, body: { tag_name: 'v0.2.0', html_url: 'https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.2.0', published_at: '2026-12-18T00:00:00Z' } },
+    [UPDATE_NPM_URL]: { status: 200, body: { name: 'dsh-dl-steward', version: '0.2.0' } },
   })
   const result = await checkForUpdate({ currentVersion: '0.1.0', fetchImpl })
   assert.equal(result.ok, true)
   assert.equal(result.latestVersion, '0.2.0')
   assert.equal(result.updateAvailable, true)
   assert.equal(result.status, 'update-available')
+  assert.equal(result.source, 'npm')
   assert.equal(result.releaseUrl, 'https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.2.0')
   assert.equal(fetchImpl.calls.length, 1)
   assert.match(fetchImpl.calls[0].init.headers['User-Agent'], /^dsh-dl-steward\//)
@@ -50,7 +51,7 @@ test('update check reports a newer GitHub Release without touching the renderer'
 test('update check reports current version is latest and handles a release tag list fallback', async () => {
   const latest = await checkForUpdate({
     currentVersion: '0.2.0',
-    fetchImpl: fakeFetch({ 'https://api.github.com/repos/mymofo/dsh-dl-steward/releases/latest': { status: 200, body: { tag_name: 'v0.2.0', html_url: 'https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.2.0' } } }),
+    fetchImpl: fakeFetch({ [UPDATE_NPM_URL]: { status: 200, body: { version: '0.2.0' } } }),
   })
   assert.equal(latest.updateAvailable, false)
   assert.equal(latest.status, 'up-to-date')
@@ -58,6 +59,7 @@ test('update check reports current version is latest and handles a release tag l
   const fallback = await checkForUpdate({
     currentVersion: '0.1.0',
     fetchImpl: fakeFetch({
+      [UPDATE_NPM_URL]: { status: 404, body: { error: 'Not found' } },
       'https://api.github.com/repos/mymofo/dsh-dl-steward/releases/latest': { status: 404, body: { message: 'Not Found' } },
       'https://api.github.com/repos/mymofo/dsh-dl-steward/tags?per_page=1': { status: 200, body: [{ name: 'v0.3.0' }] },
     }),
@@ -72,6 +74,7 @@ test('unpublished repository is a calm unavailable result; network failures are 
   const unpublished = await checkForUpdate({
     currentVersion: '0.1.0',
     fetchImpl: fakeFetch({
+      [UPDATE_NPM_URL]: { status: 404, body: { error: 'Not found' } },
       'https://api.github.com/repos/mymofo/dsh-dl-steward/releases/latest': { status: 404, body: { message: 'Not Found' } },
       'https://api.github.com/repos/mymofo/dsh-dl-steward/tags?per_page=1': { status: 404, body: { message: 'Not Found' } },
     }),
@@ -82,8 +85,20 @@ test('unpublished repository is a calm unavailable result; network failures are 
   assert.equal(unpublished.latestVersion, null)
   await assert.rejects(
     checkForUpdate({ currentVersion: '0.1.0', fetchImpl: async () => { throw new TypeError('fetch failed') } }),
-    (error) => error.code === 'STEWARD_UPDATE_CHECK_NETWORK' && /无法连接 GitHub/.test(error.message)
+    (error) => error.code === 'STEWARD_UPDATE_CHECK_NETWORK' && /无法连接 GitHub 或 npm/.test(error.message)
   )
+})
+
+test('update check falls back to GitHub API when npm is unreachable', async () => {
+  const fetchImpl = fakeFetch({
+    [UPDATE_NPM_URL]: new Error('npm blocked'),
+    'https://api.github.com/repos/mymofo/dsh-dl-steward/releases/latest': { status: 200, body: { tag_name: 'v0.4.0', html_url: 'https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.4.0' } },
+  })
+  const result = await checkForUpdate({ currentVersion: '0.1.0', fetchImpl })
+  assert.equal(result.status, 'update-available')
+  assert.equal(result.source, 'release')
+  assert.equal(result.latestVersion, '0.4.0')
+  assert.deepEqual(fetchImpl.calls.map((call) => call.url), [UPDATE_NPM_URL, 'https://api.github.com/repos/mymofo/dsh-dl-steward/releases/latest'])
 })
 
 test('host exposes fixed-origin update route and client fills footer version, GitHub link and check control', () => {
