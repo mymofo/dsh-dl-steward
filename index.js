@@ -1,0 +1,753 @@
+/**
+ * dsh-dl-steward — host plugin (P1: forced takeover).
+ *
+ * Registers:
+ *   - a high-priority system prompt section;
+ *   - steward_download: the single download entry point (queue + streaming downloader);
+ *   - steward_tasks: list/get/wait/pause/resume/cancel/remove;
+ *   - tools.guard: blocks curl/wget/fetch/requests/Invoke-WebRequest and web_fetch on direct URLs;
+ *   - a subprocess.spawn wrapper that injects lib/preload.cjs into DSH PTC workers.
+ */
+import path from 'node:path'
+import fs from 'node:fs'
+import crypto from 'node:crypto'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { DownloadManager, formatBytes, parseHeaderLines, parseByteRate, validateDownloadUrl, normalizeAlternateUrls } from './lib/downloader.js'
+import { StewardError, structuredError } from './lib/security.js'
+import {
+  TOOL_NAME, TASKS_TOOL_NAME, PROMPT_SECTION, SYSTEM_PROMPT, guardToolCall, guardToolCallDetailed,
+} from './lib/policy.js'
+import { GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin } from './lib/conflict.js'
+import { loadSettings, readSettings, updateSettings } from './lib/settings.js'
+import { wrapPluginManager } from './lib/plugin-manager-bridge.js'
+import { installDesktopTakeover } from './lib/desktop-takeover.js'
+import { installPluginDownloadBroker } from './lib/plugin-download-broker.js'
+import { installHostFetchTakeover } from './lib/host-fetch-takeover.js'
+import { resolveOpenTarget, openWithDefaultApp } from './lib/open-target.js'
+import { createStewardSdk } from './lib/sdk.js'
+import { checkForUpdate, UPDATE_REPOSITORY_URL } from './lib/update-check.js'
+
+export const name = 'dl-steward'
+export const inject = ['tools', 'systemPrompt', 'webServer']
+
+const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url))
+let PACKAGE_VERSION = '0.1.0'
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8'))
+  if (typeof pkg.version === 'string' && pkg.version !== '') PACKAGE_VERSION = pkg.version
+} catch { /* keep fallback version */ }
+const PRELOAD_PATH = path.join(PLUGIN_ROOT, 'lib', 'preload.cjs').replace(/\\/g, '/')
+const PRELOAD_REQUIRE = '--require "' + PRELOAD_PATH + '"'
+
+function disposeOf(value) {
+  if (typeof value === 'function') { try { value() } catch { /* ignore */ } return }
+  if (value && typeof value.dispose === 'function') { try { value.dispose() } catch { /* ignore */ } }
+}
+
+function errorMessage(error) {
+  return String(error && error.message ? error.message : error)
+}
+
+const TASK_OUTPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    id: { type: 'string' }, url: { type: 'string' }, folder: { type: 'string' },
+    fileName: { type: 'string' }, filePath: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+    status: { type: 'string' }, size: { oneOf: [{ type: 'number' }, { type: 'null' }] }, received: { type: 'number' },
+    progress: { oneOf: [{ type: 'number' }, { type: 'null' }] }, speed: { type: 'number' }, eta: { oneOf: [{ type: 'number' }, { type: 'null' }] },
+    error: { oneOf: [{ type: 'string' }, { type: 'null' }] }, errorCode: { oneOf: [{ type: 'string' }, { type: 'null' }] }, errorAction: { type: 'string' }, retryable: { type: 'boolean' }, nextAction: { type: 'string' }, origin: { type: 'object', additionalProperties: true }, revision: { type: 'number' }, generation: { type: 'number' }, clientRequestId: { type: 'string' }, attempts: { type: 'number' },
+    connections: { type: 'number' }, activeConnections: { type: 'number' }, autoSpeedUp: { type: 'boolean' }, speedLimit: { type: 'number' }, sha256: { oneOf: [{ type: 'string' }, { type: 'null' }] }, verified: { type: 'boolean' }, segments: { type: 'number' },
+    diagnostics: { type: 'object', additionalProperties: true }, sourceHealth: { type: 'object', additionalProperties: true }, segmentDetails: { type: 'array', items: { type: 'object', additionalProperties: true } },
+  },
+  additionalProperties: true,
+}
+
+function taskStatusLine(task) {
+  const percent = task.progress == null ? '' : ' (' + task.progress + '%)'
+  const amount = formatBytes(task.received) + (task.size != null ? ' / ' + formatBytes(task.size) : '')
+  const where = task.filePath ? ' -> ' + task.filePath : ''
+  const verified = task.verified === true ? ' | SHA-256 校验通过' : ''
+  const err = task.error ? ' | 错误' + (task.errorCode ? ' [' + task.errorCode + ']' : '') + ': ' + task.error : ''
+  const action = task.errorAction ? ' | 建议: ' + task.errorAction : ''
+  const diag = task.diagnostics || {}
+  const origin = task.origin && task.origin.label ? ' | 来自 ' + task.origin.label : ''
+  const rate = task.speed > 0 && ['connecting', 'downloading', 'verifying'].includes(task.status) ? ' | ' + formatBytes(task.speed) + '/s' : ''
+  let transport = ''
+  if (diag.transportMode === 'multi_connection') transport = ' | 多连接 · 活跃 ' + String(task.activeConnections || 0) + ' · 提速' + (diag.autoSpeedUpActive === true ? '已证实' : diag.accelerationState === 'testing' ? '验证中' : '未证实')
+  else if (diag.transportMode === 'single_connection') transport = ' | 单流' + (diag.rangeSupported === false ? '（源不支持 Range）' : '')
+  return task.id + ' [' + task.status + ']' + percent + rate + ' ' + amount + transport + origin + where + verified + err + action
+}
+
+const ACCELERATION_REASON_TEXT = {
+  range_not_honored_by_source: '源站未按 Range 返回 206',
+  range_unsupported_initially: '源站不支持 Range',
+  probe_no_positive_net_gain: '提速验证没有产生净增益',
+  max_connections_reached: '已达并发上限',
+  no_splittable_segment: '暂无可拆分慢分片',
+  speed_limit_enabled: '限速任务不启用自动提速',
+}
+
+function taskDiagnosticsText(task) {
+  const d = task.diagnostics || {}
+  const lines = []
+  const mode = d.transportMode || d.stage || 'unknown'
+  lines.push('  传输诊断：模式 ' + mode + '；实际活跃连接 ' + String(task.activeConnections || 0) + '，配置连接 ' + String(task.connections == null ? '?' : task.connections) + '，峰值活跃 ' + String(d.peakConnections || 0))
+  lines.push('  Range：' + (d.rangeSupported === true ? '支持且已生效' : d.rangeSupported === false ? '不支持/未按 Range 返回，已回退单流' : '尚未确认') + (d.rangeProbeStatus ? '（探测 HTTP ' + d.rangeProbeStatus + '）' : '') + '；线路主机 ' + String(d.routeHost || d.sourceHost || '未知') + (d.sourceIndex ? '；线路索引 ' + d.sourceIndex : ''))
+  if (d.accelerationState) {
+    const stateText = { testing: '验证中（尚未证实）', accepted: '已证实净增益', stopped: '已停止', unconfirmed: '任务已结束，未完成净增益验证（不能宣称已提速）', disabled: '未启用', observing: '观察中', inactive: '当前非多连接' }[d.accelerationState] || d.accelerationState
+    lines.push('  自动提速：' + stateText + '；是否正在生效 ' + (d.autoSpeedUpActive === true ? '是' : '否') + '；拆分尝试 ' + String(d.speedUps || 0) + ' 次，已证实净增益 ' + String(d.verifiedSpeedUps || 0) + ' 次' + (d.speedUpStoppedReason ? '；停止原因 ' + (ACCELERATION_REASON_TEXT[d.speedUpStoppedReason] || d.speedUpStoppedReason) : ''))
+  }
+  if (d.lastSpeedProbe) {
+    const p = d.lastSpeedProbe
+    const gainPct = Math.round((Number(p.speedGainRatio) || 0) * 100)
+    const needPct = Math.round((Number(p.requiredGainRatio) || 0) * 100)
+    lines.push('  最近提速验证：' + formatBytes(p.baselineBytesPerSec || 0) + '/s → ' + formatBytes(p.observedBytesPerSec || 0) + '/s；实测增益 ' + (gainPct >= 0 ? '+' : '') + gainPct + '% / 要求 ' + needPct + '%；新增活跃连接 ' + String(p.addedConnections || 0) + '，基线活跃 ' + String(p.baselineWorkers || 0))
+  }
+  const resilience = []
+  if (d.retries) resilience.push('重试 ' + d.retries + ' 次')
+  if (d.stallRecoveries) resilience.push('停滞恢复 ' + d.stallRecoveries + ' 次')
+  if (d.hostThrottleWaits) resilience.push('主机并发等待 ' + d.hostThrottleWaits + ' 次')
+  if (d.fallbackSingle === true) resilience.push('已从多连接回退单流')
+  if (resilience.length) lines.push('  韧性：' + resilience.join('；'))
+  if (d.progressHealth) lines.push('  进度健康：' + d.progressHealth + (d.lastProgressAgeMs != null ? '；距上次进展 ' + d.lastProgressAgeMs + ' ms' : '') + (d.averageBytesPerSec ? '；平均 ' + formatBytes(d.averageBytesPerSec) + '/s' : ''))
+  const route = d.routeSelection
+  if (route && typeof route === 'object') {
+    if (route.state === 'selected') lines.push('  自动选线：已从 ' + String((route.candidates || []).length) + ' 条线路的有界采样中选出最快可用线路 ' + String(route.selectedHost || '未知') + '（' + (route.selectedRole === 'official' ? '官方直链' : '镜像') + '，采样 ' + formatBytes(route.selectedBytesPerSec || 0) + '/s；不保证正式传输持续同速）')
+    else if (route.state === 'probing') lines.push('  自动选线：正在采样候选线路')
+    else if (route.state === 'fallback') lines.push('  自动选线：没有可用采样，按原顺序回退')
+    else if (route.state === 'not_applicable') lines.push('  自动选线：' + (route.reason === 'disabled_by_user' ? '已手动关闭' : '无备用线路或非 GitHub Release'))
+  }
+  if (d.sha256Source) lines.push('  SHA-256 来源：' + d.sha256Source)
+  if (task.sourceHealth && Object.keys(task.sourceHealth).length > 0) lines.push('  源健康：' + JSON.stringify(task.sourceHealth))
+  return lines.join('\n')
+}
+
+export function createDownloadTool(manager) {
+  return {
+    name: TOOL_NAME,
+    description: '将 HTTP(S) 下载链接原样交给 dsh-dl-steward 并立即开始下载。任何下载任务（安装包、压缩包、模型、数据集、镜像、视频、音频、文档等）找到链接后必须立即调用本工具，禁止先用 curl/wget/Invoke-WebRequest/iwr/irm/requests/Node fetch 等测试、探测、测速或 HEAD/GET，禁止调用 ghd add/probe。支持一次提交多个 URL，插件自行处理重定向/文件名/断点续传/重试；新 GitHub Release 任务在插件内部对已配置备用镜像和官方直链进行有界采样，自动选最快可用线路并保留回退顺序，是否多连接由真实 Range 响应决定，不支持时回退单流，不会把配置连接数当作实际加速。可选 SHA-256 校验与整任务限速，任务状态持久化到磁盘。若后续步骤马上需要文件，可设 wait=true 等待完成（受 timeoutMs 限制）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        urls: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 32, description: '一个或多个 HTTP(S) 下载链接。找到后原样传入，不要先测试、探测或测速。' },
+        folder: { type: 'string', description: '可选：保存目录（绝对路径）。省略则使用系统下载目录（Windows 默认 用户目录\\Downloads）。' },
+        name: { type: 'string', description: '可选：仅单个 URL 时指定文件名。' },
+        headers: { type: 'array', items: { type: 'string' }, description: '可选：请求头，每项形如 "Name: value"（如 Referer / User-Agent）。' },
+        conflict: { type: 'string', enum: ['keep', 'keepBoth', 'overwrite', 'skip'], description: '可选：同名文件已存在时保留两者（keep/keepBoth，默认）、覆盖（overwrite）或跳过（skip）。省略时使用「下载设置」中的默认同名处理策略。' },
+        wait: { type: 'boolean', description: '可选：是否等待本次提交的任务结束或超时（默认 false，立即返回任务 ID）。' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: '可选：wait=true 时最长等待毫秒数（默认 120000）。' },
+        connections: { type: 'integer', minimum: 1, maximum: 64, description: '可选：初始 Range 分片并发连接数（1-64，默认 8；服务器不支持 Range 时自动回退单流）。自动提速开启时可动态增加至最多 64。' },
+        autoSpeedUp: { type: 'boolean', description: '可选：是否对该任务启用自动提速（省略时使用下载设置；限速任务不会自动提速）。' },
+        speedLimit: { oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string' }], description: '可选：该任务总限速，单位为字节/秒，也支持 "2MB/s" 等写法；0 表示不限速。' },
+        sha256: { type: 'string', pattern: '^(sha256:)?[0-9a-fA-F]{64}$', description: '可选：期望的 SHA-256 摘要（仅单 URL）；下载完成后校验，不匹配会删除临时文件并重试/失败。' },
+        alternateUrls: { type: 'array', items: { type: 'string' }, maxItems: 8, description: '可选：仅单 URL；调用方确认指向同一内容的备用直链，最多 8 个。主源遇到网络/临时源错误时依次故障转移；有 sha256 时才复用已下分片并最终强校验，否则换源前丢弃旧进度。跨域候选不发送自定义敏感头。' },
+        parallelSources: { type: 'boolean', description: '可选：仅当同时提供 sha256 和 alternateUrls 时生效。将初始 Range 分片轮询分配给主源及确认同内容的备用源并行下载，跨源分片最后必须通过 SHA-256 才交付；备用源失败的分片自动退回主源。' },
+        clientRequestId: { type: 'string', minLength: 1, maxLength: 120, description: '可选：本次提交的幂等键；重复调用同一键不会重复下载。' },
+      },
+      required: ['urls'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' }, tasks: { type: 'array', items: TASK_OUTPUT_SCHEMA },
+          timedOut: { type: 'boolean' }, error: { type: 'string' }, errorCode: { type: 'string' }, errorAction: { type: 'string' }, retryable: { type: 'boolean' }, stage: { type: 'string' },
+        },
+        required: ['ok'],
+      },
+      render(args, value) {
+        if (!value || value.ok !== true) {
+          return [{ type: 'text', text: '提交到 dsh-dl-steward 失败' + (value && value.errorCode ? ' [' + value.errorCode + ']' : '') + '：' + (value && value.error ? value.error : '未知错误') + (value && value.errorAction ? '\n建议：' + value.errorAction : '') }]
+        }
+        const tasks = Array.isArray(value.tasks) ? value.tasks : []
+        const lines = ['已交给 dsh-dl-steward 下载。']
+        for (const task of tasks) lines.push('- ' + taskStatusLine(task))
+        if (value.timedOut === true) lines.push('等待已超时，任务仍在后台继续；请用 steward_tasks({ action: "wait", taskId: "..." }) 继续等待，不要重新提交链接。')
+        else if (args && args.wait === true) lines.push('本次等待已结束。')
+        else lines.push('下载在后台进行；用 steward_tasks 查询进度或等待完成。不要再用其他工具下载同一链接。')
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    async execute(rawArgs) {
+      try {
+        const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {}
+        if (!Array.isArray(args.urls) || args.urls.length === 0) return { ok: false, error: 'urls 必须是非空数组', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }
+        if (args.urls.length > 32) return { ok: false, error: '一次最多提交 32 个 URL' }
+        const urls = []
+        for (const entry of args.urls) {
+          if (typeof entry !== 'string') return { ok: false, error: 'urls 的每一项都必须是字符串' }
+          const value = entry.trim()
+          if (value === '') return { ok: false, error: 'urls 不能包含空字符串' }
+          validateDownloadUrl(value)
+          if (!urls.includes(value)) urls.push(value)
+        }
+        if (args.name !== undefined && args.name !== null && String(args.name).trim() !== '' && urls.length > 1) {
+          return { ok: false, error: 'name 仅适用于单个 URL；多个 URL 请让插件自动命名或分批提交' }
+        }
+        if (args.folder !== undefined && args.folder !== null && String(args.folder).trim() !== '') {
+          if (!path.isAbsolute(String(args.folder).trim())) return { ok: false, error: 'folder 必须是绝对路径' }
+        }
+        if (args.headers !== undefined) parseHeaderLines(args.headers)
+        if (args.conflict !== undefined && !['keep', 'keepBoth', 'overwrite', 'skip'].includes(args.conflict)) return { ok: false, error: 'conflict 只能是 keep、keepBoth、overwrite 或 skip' }
+        if (args.connections !== undefined && (!Number.isInteger(args.connections) || args.connections < 1 || args.connections > 64)) return { ok: false, error: 'connections 必须是 1-64 的整数' }
+        if (args.autoSpeedUp !== undefined && typeof args.autoSpeedUp !== 'boolean') return { ok: false, error: 'autoSpeedUp 必须是布尔值' }
+        if (args.speedLimit !== undefined) parseByteRate(args.speedLimit)
+        if (args.sha256 !== undefined && args.sha256 !== null && String(args.sha256).trim() !== '' && urls.length > 1) return { ok: false, error: 'sha256 仅适用于单个 URL；多个 URL 请分批提交' }
+        if (args.alternateUrls !== undefined && args.alternateUrls !== null) {
+          if (!Array.isArray(args.alternateUrls)) return { ok: false, error: 'alternateUrls 必须是 URL 字符串数组', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }
+          if (urls.length > 1) return { ok: false, error: 'alternateUrls 仅适用于单个 URL；多个 URL 请分批提交', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }
+          normalizeAlternateUrls(args.alternateUrls, urls[0])
+        }
+        if (args.parallelSources !== undefined && typeof args.parallelSources !== 'boolean') return { ok: false, error: 'parallelSources 必须是布尔值', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }
+        if (args.parallelSources === true && (!(typeof args.sha256 === 'string' && args.sha256.trim() !== '') || !Array.isArray(args.alternateUrls) || args.alternateUrls.length === 0)) {
+          return { ok: false, error: 'parallelSources 必须同时提供 sha256 与非空 alternateUrls；没有强校验时禁止跨源拼接', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }
+        }
+        const options = {
+          folder: args.folder, name: args.name, headers: args.headers,
+          conflict: args.conflict, connections: args.connections, autoSpeedUp: args.autoSpeedUp,
+          speedLimit: args.speedLimit, sha256: args.sha256, alternateUrls: args.alternateUrls,
+          parallelSources: args.parallelSources === true,
+          origin: { kind: 'tool', label: '对话工具 steward_download' },
+        }
+        let requestId = ''
+        if (args.clientRequestId !== undefined && args.clientRequestId !== null) {
+          requestId = String(args.clientRequestId).trim()
+          if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(requestId)) return { ok: false, error: 'clientRequestId 只能包含字母、数字、下划线、点、冒号或连字符，最长 120 字符', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }
+        }
+        if (urls.length > 1 && requestId !== '') return { ok: false, error: 'clientRequestId 仅适用于单个 URL；多个 URL 请分批提交', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }
+        const tasks = []
+        if (requestId !== '') options.clientRequestId = requestId
+        for (const url of urls) tasks.push(manager.submit(url, options))
+        const ids = tasks.map((t) => t.id)
+        const wait = args.wait === true
+        const timeoutMs = Math.max(1000, Math.min(600000, Number(args.timeoutMs) || 120000))
+        if (wait) {
+          const result = await manager.wait(ids, timeoutMs)
+          const current = ids.map((id) => manager.get(id)).filter(Boolean)
+          return { ok: true, tasks: current, timedOut: result.timedOut }
+        }
+        return { ok: true, tasks: ids.map((id) => manager.get(id)).filter(Boolean) }
+      } catch (error) {
+        return { ok: false, ...structuredError(error, 'STEWARD_SUBMIT_FAILED'), error: errorMessage(error) }
+      }
+    },
+  }
+}
+
+export function createTasksTool(manager) {
+  return {
+    name: TASKS_TOOL_NAME,
+    description: '查看/等待/暂停/继续/取消/移除 dsh-dl-steward 的下载任务，以及导出脱敏诊断和治理孤儿分片。action: list（全部任务）、get（单个任务，含诊断）、wait（等待任务结束，可带 taskId，省略则等待全部未结束任务）、pause、resume、cancel、remove、diagnostics（导出脱敏 JSON 诊断包）、orphans（扫描未被任务引用的 .steward.part）、cleanup_orphans（只清理超过 minAgeMs 的孤儿分片，默认 24 小时）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'get', 'wait', 'pause', 'resume', 'cancel', 'remove', 'diagnostics', 'orphans', 'cleanup_orphans'] },
+        taskId: { type: 'string', description: '任务 ID（get/pause/resume/cancel/remove 必填；wait 可选）。' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'wait 时最长等待毫秒数（默认 60000）。' },
+        deleteFile: { type: 'boolean', description: 'remove 时是否同时删除已下载文件（默认 false）。' },
+        minAgeMs: { type: 'integer', minimum: 0, description: 'cleanup_orphans 时仅删除年龄不小于该值的孤儿分片（默认 86400000，即 24 小时）。' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' }, tasks: { type: 'array', items: TASK_OUTPUT_SCHEMA },
+           task: TASK_OUTPUT_SCHEMA, timedOut: { type: 'boolean' }, error: { type: 'string' }, errorCode: { type: 'string' }, errorAction: { type: 'string' }, retryable: { type: 'boolean' },
+           removed: { type: 'object', properties: { id: { type: 'string' }, deleteFile: { type: 'boolean' }, fileDeleted: { type: 'boolean' }, partialDeleted: { type: 'boolean' } }, additionalProperties: true },
+           diagnostics: { type: 'object', additionalProperties: true }, orphans: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        },
+        required: ['ok'],
+      },
+      render(args, value) {
+        if (!value || value.ok !== true) return [{ type: 'text', text: 'dsh-dl-steward 操作失败' + (value && value.errorCode ? ' [' + value.errorCode + ']' : '') + '：' + (value && value.error ? value.error : '未知错误') + (value && value.errorAction ? '\n建议：' + value.errorAction : '') }]
+        if (args && args.action === 'remove') {
+          const removed = value.removed || {}
+          const id = removed.id || (typeof args.taskId === 'string' ? args.taskId : '')
+          const fileNote = args.deleteFile === true
+            ? (removed.fileDeleted === true ? '同时删除了已下载文件' : '磁盘上没有已下载成片可删（临时文件/分片已清理）')
+            : '仅移除任务记录，未删除已下载文件'
+          return [{ type: 'text', text: 'dsh-dl-steward：已成功移除任务 ' + id + '；' + fileNote + '。' }]
+        }
+        if (args && args.action === 'diagnostics') {
+          return [{ type: 'text', text: 'dsh-dl-steward 脱敏诊断包（可复制给开发者排查；不含完整 URL、本地路径或请求头）：\n' + JSON.stringify(value.diagnostics || {}, null, 2) }]
+        }
+        if (args && (args.action === 'orphans' || args.action === 'cleanup_orphans')) {
+          if (args.action === 'cleanup_orphans') {
+            const c = value.cleanup || {}
+            return [{ type: 'text', text: 'dsh-dl-steward：已清理孤儿分片 ' + String(c.removedCount || 0) + ' 个，释放 ' + formatBytes(c.freedBytes || 0) + (c.failed && c.failed.length ? '；失败 ' + c.failed.length + ' 个' : '') + '；仍剩余 ' + String(c.remaining || 0) + ' 个。' }]
+          }
+          const list = Array.isArray(value.orphans) ? value.orphans : []
+          return [{ type: 'text', text: list.length === 0 ? 'dsh-dl-steward：未发现孤儿分片。' : 'dsh-dl-steward 发现 ' + list.length + ' 个孤儿分片（未被任务引用）：\n' + list.map((o) => '- ' + o.path + ' · ' + formatBytes(o.size) + ' · 已闲置 ' + Math.round((o.ageMs || 0) / 3600000) + ' 小时').join('\n') }]
+        }
+        const list = Array.isArray(value.tasks) ? value.tasks : (value.task ? [value.task] : [])
+        if (list.length === 0) return [{ type: 'text', text: 'dsh-dl-steward：当前没有任务。' }]
+        const lines = list.map((task) => '- ' + taskStatusLine(task))
+        if (args && args.action === 'get' && list.length === 1) lines.push(taskDiagnosticsText(list[0]))
+        if (value.timedOut === true) lines.push('等待已超时，任务仍在后台继续。')
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    async execute(rawArgs) {
+      try {
+        const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {}
+        const action = args.action
+        const id = typeof args.taskId === 'string' ? args.taskId.trim() : ''
+        if (action === 'diagnostics') return { ok: true, diagnostics: manager.diagnosticBundle() }
+        if (action === 'orphans') return { ok: true, orphans: manager.listOrphans() }
+        if (action === 'cleanup_orphans') return { ok: true, cleanup: manager.cleanupOrphans({ minAgeMs: args.minAgeMs }) }
+        const needId = action === 'get' || action === 'pause' || action === 'resume' || action === 'cancel' || action === 'remove'
+        if (needId && id === '') return { ok: false, error: action + ' 需要 taskId' }
+        if (action === 'list') return { ok: true, tasks: manager.list() }
+        if (action === 'get') {
+          const task = manager.get(id)
+          return task ? { ok: true, task } : { ok: false, error: '任务不存在：' + id }
+        }
+        if (action === 'wait') {
+          let ids
+          if (id !== '') {
+            if (!manager.get(id)) return { ok: false, error: '任务不存在：' + id }
+            ids = [id]
+          } else {
+            const active = manager.list().filter((t) => t.status !== 'completed' && t.status !== 'failed' && t.status !== 'cancelled')
+            ids = active.map((t) => t.id)
+          }
+          if (ids.length === 0) return { ok: true, tasks: [], timedOut: false }
+          const timeoutMs = Math.max(1000, Math.min(600000, Number(args.timeoutMs) || 60000))
+          const result = await manager.wait(ids, timeoutMs)
+          return { ok: true, tasks: result.tasks, timedOut: result.timedOut }
+        }
+        if (action === 'pause') return { ok: true, task: manager.pause(id) }
+        if (action === 'resume') return { ok: true, task: manager.resume(id) }
+        if (action === 'cancel') return { ok: true, task: await manager.cancel(id) }
+        if (action === 'remove') {
+          const deleteFile = args.deleteFile === true
+          const result = await manager.remove(id, { deleteFile })
+          return { ok: true, tasks: [], removed: { id, deleteFile, fileDeleted: result.fileDeleted === true, partialDeleted: result.partialDeleted === true } }
+        }
+        return { ok: false, error: '未知 action：' + String(action) }
+      } catch (error) {
+        return { ok: false, ...structuredError(error, 'STEWARD_ACTION_FAILED'), error: errorMessage(error) }
+      }
+    },
+  }
+}
+
+const TASKS_ROUTE = '/dl-steward/tasks'
+const TASKS_ACTION_ROUTE = '/dl-steward/tasks/action'
+const SETTINGS_ROUTE = '/dl-steward/settings'
+const OPEN_ROUTE = '/dl-steward/open'
+const UPDATE_CHECK_ROUTE = '/dl-steward/update-check'
+const FINISHED_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled'])
+
+function sendJson(res, status, payload) {
+  if (!res || res.writableEnded || res.destroyed) return
+  const body = JSON.stringify(payload)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'content-length': Buffer.byteLength(body),
+  })
+  res.end(body)
+}
+
+function sendFailure(res, status, error, fallback = 'STEWARD_REQUEST_FAILED') {
+  const info = structuredError(error, fallback)
+  sendJson(res, status, {
+    ok: false, error: info.message || errorMessage(error), errorCode: info.code,
+    retryable: info.retryable, errorAction: info.action, stage: info.stage,
+  })
+}
+
+function isSameOrigin(req) {
+  const headers = req && req.headers ? req.headers : {}
+  const origin = headers.origin
+  const site = headers['sec-fetch-site']
+  if (site === 'cross-site') return false
+  const host = headers.host
+  if (typeof host !== 'string' || host === '') return false
+  // DSH Desktop validates dsh-app://app in its protocol handler, then strips
+  // Origin/Sec-Fetch-Site before forwarding to the Host. An absent Origin is
+  // accepted only without browser cross-site evidence; the CSRF token check
+  // below still applies to every mutation.
+  if (origin === undefined || origin === '') {
+    return site === undefined || site === '' || site === 'same-origin' || site === 'none'
+  }
+  if (typeof origin !== 'string') return false
+  try {
+    const parsed = new URL(origin)
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.host === host
+  } catch { return false }
+}
+
+function equalToken(actual, expected) {
+  if (typeof actual !== 'string' || typeof expected !== 'string' || expected === '') return false
+  const a = Buffer.from(actual)
+  const b = Buffer.from(expected)
+  return a.length === b.length && crypto.timingSafeEqual(a, b)
+}
+
+function readJsonBody(req, limitBytes = 16 * 1024) {
+  return new Promise((resolve) => {
+    let size = 0
+    const chunks = []
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limitBytes) {
+        resolve({ ok: false, error: '请求体太大' })
+        try { req.destroy() } catch { /* ignore */ }
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8').trim()
+      if (text === '') { resolve({ ok: true, value: {} }); return }
+      try {
+        const value = JSON.parse(text)
+        resolve({ ok: true, value: value && typeof value === 'object' && !Array.isArray(value) ? value : {} })
+      } catch { resolve({ ok: false, error: '请求体不是合法 JSON' }) }
+    })
+    req.on('error', () => resolve({ ok: false, error: '读取请求体失败' }))
+  })
+}
+
+function tasksPayload(manager, extra) {
+  return Object.assign({
+    ok: true,
+    tasks: manager.list(),
+    revision: manager.revision || 0,
+    serverTime: Date.now(),
+    plugin: manager.pluginInfo || null,
+  }, extra || {})
+}
+
+async function settingsPayload(manager, csrfToken) {
+  let ghd = { available: false, installed: null, enabled: null, error: '' }
+  if (typeof manager.__stewardInspectGhd === 'function') {
+    try { ghd = await manager.__stewardInspectGhd() } catch (error) {
+      ghd = { available: true, installed: null, enabled: null, error: errorMessage(error) }
+    }
+  }
+  const settings = readSettings(manager)
+  // Without GHD there is nothing to disable. Keep the persisted preference
+  // untouched (it becomes effective again if GHD is installed later), but show
+  // the effective value as off so the UI can render a disabled, grey switch.
+  if (ghd.available === true && ghd.installed === false) settings.disableGhd = false
+  return { ok: true, settings, ghd, plugin: manager.pluginInfo || null, csrfToken }
+}
+
+/** Task-center HTTP API used by client.js. Read-only polling on GET; mutations require same-origin POST. */
+export function createTasksHandler(manager, options = {}) {
+  const csrfToken = typeof options.token === 'string' && options.token !== '' ? options.token : crypto.randomBytes(24).toString('hex')
+  const csrfHeader = req => (req && req.headers ? req.headers['x-steward-csrf'] : '')
+  const rejectMutation = (req, res) => {
+    if (!isSameOrigin(req)) {
+      sendJson(res, 403, { ok: false, error: 'cross-origin request rejected', errorCode: 'STEWARD_CROSS_ORIGIN', retryable: false })
+      return true
+    }
+    if (!equalToken(csrfHeader(req), csrfToken)) {
+      sendJson(res, 403, { ok: false, error: '缺少或无效的 CSRF 令牌，请刷新 dsh-dl-steward 界面后重试', errorCode: 'STEWARD_CSRF_REJECTED', retryable: false })
+      return true
+    }
+    return false
+  }
+  return async function handleStewardDownload(req, res) {
+    let url
+    try { url = new URL(req.url === undefined ? '/' : req.url, 'http://localhost') } catch { sendJson(res, 400, { ok: false, error: 'bad url' }); return }
+    const pathname = url.pathname
+    const method = String(req.method || 'GET').toUpperCase()
+
+    if (pathname === TASKS_ROUTE) {
+      if (method === 'GET') {
+        try { sendJson(res, 200, tasksPayload(manager, { csrfToken })) } catch (error) { sendFailure(res, 500, error) }
+        return
+      }
+      if (method === 'POST') {
+        if (rejectMutation(req, res)) return
+        const body = await readJsonBody(req)
+        if (body.ok !== true) { sendJson(res, 400, { ok: false, error: body.error, errorCode: 'STEWARD_INVALID_JSON', retryable: false }); return }
+        const args = body.value || {}
+        const raw = Array.isArray(args.urls) ? args.urls : []
+        if (raw.length === 0 || raw.length > 32) { sendJson(res, 400, { ok: false, error: '一次请提交 1–32 个下载链接', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }); return }
+        try {
+          const urls = []
+          for (const item of raw) {
+            if (typeof item !== 'string') { sendJson(res, 400, { ok: false, error: '链接必须是字符串', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }); return }
+            const value = item.trim()
+            if (value === '') continue
+            validateDownloadUrl(value)
+            if (!urls.includes(value)) urls.push(value)
+          }
+          if (urls.length === 0) { sendJson(res, 400, { ok: false, error: '没有识别到有效的下载链接', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }); return }
+          let clientRequestId = ''
+          if (args.clientRequestId !== undefined && args.clientRequestId !== null) {
+            clientRequestId = String(args.clientRequestId).trim()
+            if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(clientRequestId)) { sendJson(res, 400, { ok: false, error: 'clientRequestId 格式无效', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }); return }
+          }
+          if (urls.length > 1 && clientRequestId !== '') { sendJson(res, 400, { ok: false, error: 'clientRequestId 仅适用于单个 URL', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }); return }
+          const submitOptions = { clientRequestId, origin: { kind: 'settings', label: '设置页手动粘贴' } }
+          if (typeof args.folder === 'string' && args.folder.trim() !== '') submitOptions.folder = args.folder.trim()
+          if (typeof args.name === 'string' && args.name.trim() !== '') {
+            if (urls.length > 1) { sendJson(res, 400, { ok: false, error: 'name 仅适用于单个 URL', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }); return }
+            submitOptions.name = args.name.trim()
+          }
+          if (typeof args.conflict === 'string') submitOptions.conflict = args.conflict
+          if (args.alternateUrls !== undefined && args.alternateUrls !== null) {
+            if (!Array.isArray(args.alternateUrls)) { sendJson(res, 400, { ok: false, error: 'alternateUrls 必须是 URL 字符串数组', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }); return }
+            if (urls.length > 1) { sendJson(res, 400, { ok: false, error: 'alternateUrls 仅适用于单个 URL', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }); return }
+            submitOptions.alternateUrls = args.alternateUrls
+          }
+          const existing = clientRequestId ? manager.findByIdempotencyKey(clientRequestId) : null
+          const created = urls.map((u) => manager.submit(u, submitOptions))
+          sendJson(res, 200, tasksPayload(manager, { tasks: created.map((t) => manager.get(t.id)).filter(Boolean), created: existing ? 0 : created.length, idempotent: Boolean(existing) }))
+        } catch (error) { sendFailure(res, error && error.httpStatus ? error.httpStatus : 400, error, 'STEWARD_SUBMIT_FAILED') }
+        return
+      }
+      sendJson(res, 405, { ok: false, error: 'method not allowed' })
+      return
+    }
+
+    if (pathname === SETTINGS_ROUTE) {
+      if (method === 'GET') {
+        try { sendJson(res, 200, await settingsPayload(manager, csrfToken)) } catch (error) { sendFailure(res, 500, error) }
+        return
+      }
+      if (method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
+      if (rejectMutation(req, res)) return
+      const body = await readJsonBody(req)
+      if (body.ok !== true) { sendJson(res, 400, { ok: false, error: body.error, errorCode: 'STEWARD_INVALID_JSON', retryable: false }); return }
+      try {
+        let patch = body.value && typeof body.value.patch === 'object' && body.value.patch !== null && !Array.isArray(body.value.patch) ? body.value.patch : body.value
+        // Without GHD there is no choice to persist; keep the automatic
+        // installed-GHD default for later instead of storing a false opt-out.
+        if (patch && typeof patch === 'object' && 'disableGhd' in patch && typeof manager.__stewardInspectGhd === 'function') {
+          try {
+            const ghd = await manager.__stewardInspectGhd()
+            if (ghd && ghd.available === true && ghd.installed === false) {
+              patch = Object.assign({}, patch)
+              delete patch.disableGhd
+            }
+          } catch { /* fail open: normal validation below handles the patch */ }
+        }
+        const settings = updateSettings(manager, patch)
+        sendJson(res, 200, await settingsPayload(manager, csrfToken))
+      } catch (error) { sendFailure(res, 400, error, 'STEWARD_SETTINGS_INVALID') }
+      return
+    }
+
+    if (pathname === TASKS_ACTION_ROUTE) {
+      if (method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
+      if (rejectMutation(req, res)) return
+      const body = await readJsonBody(req)
+      if (body.ok !== true) { sendJson(res, 400, { ok: false, error: body.error, errorCode: 'STEWARD_INVALID_JSON', retryable: false }); return }
+      const action = typeof body.value.action === 'string' ? body.value.action : ''
+      const id = typeof body.value.id === 'string' ? body.value.id.trim() : ''
+      try {
+        if (action === 'clear') {
+          let removed = 0
+          for (const task of manager.list()) {
+            if (!FINISHED_TASK_STATUSES.has(task.status)) continue
+            await manager.remove(task.id, { deleteFile: false })
+            removed++
+          }
+          sendJson(res, 200, tasksPayload(manager, { removed }))
+          return
+        }
+        if (action !== 'pause' && action !== 'resume' && action !== 'cancel' && action !== 'remove') {
+          sendJson(res, 400, { ok: false, error: '未知操作：' + action }); return
+        }
+        if (id === '') { sendJson(res, 400, { ok: false, error: '缺少任务 ID' }); return }
+        let task = null
+        if (action === 'pause') task = manager.pause(id)
+        else if (action === 'resume') task = manager.resume(id)
+        else if (action === 'cancel') task = await manager.cancel(id)
+        else await manager.remove(id, { deleteFile: false })
+        sendJson(res, 200, tasksPayload(manager, task ? { task } : {}))
+      } catch (error) {
+        sendFailure(res, error && error.httpStatus ? error.httpStatus : 409, error, 'STEWARD_ACTION_FAILED')
+      }
+      return
+    }
+
+    if (pathname === OPEN_ROUTE) {
+      if (method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
+      if (rejectMutation(req, res)) return
+      const id = url.searchParams.get('id') || ''
+      const what = url.searchParams.get('what') || 'folder'
+      try {
+        const target = resolveOpenTarget(manager, id, what)
+        const opener = typeof options.openTarget === 'function' ? options.openTarget : openWithDefaultApp
+        const opened = await opener(what, target)
+        sendJson(res, 200, { ok: true, id, what, target, via: opened && opened.via ? opened.via : undefined })
+      } catch (error) {
+        const status = Number.isInteger(error && error.statusCode) ? error.statusCode : 500
+        sendFailure(res, status, error, 'STEWARD_OPEN_FAILED')
+      }
+      return
+    }
+
+    if (pathname === UPDATE_CHECK_ROUTE) {
+      if (method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
+      try {
+        const checker = typeof options.checkUpdate === 'function' ? options.checkUpdate : checkForUpdate
+        const result = await checker({ currentVersion: PACKAGE_VERSION, repositoryUrl: UPDATE_REPOSITORY_URL })
+        sendJson(res, 200, result)
+      } catch (error) {
+        sendJson(res, 200, {
+          ok: false, error: errorMessage(error), errorCode: error && error.code ? error.code : 'STEWARD_UPDATE_CHECK_FAILED',
+          currentVersion: PACKAGE_VERSION, repositoryUrl: UPDATE_REPOSITORY_URL,
+        })
+      }
+      return
+    }
+
+    sendJson(res, 404, { ok: false, error: 'not found' })
+  }
+}
+
+function installRoutes(scope, manager) {
+  if (!scope.webServer || typeof scope.webServer.register !== 'function') return () => {}
+  const token = crypto.randomBytes(32).toString('hex')
+  const dispose = scope.webServer.register({ kind: 'prefix', path: '/dl-steward', handler: createTasksHandler(manager, { token }) })
+  return () => { disposeOf(dispose) }
+}
+
+export function makeNodeOptions(existing) {
+  const base = existing === undefined || existing === null ? '' : String(existing)
+  if (base.includes(PRELOAD_REQUIRE) || base.includes(PRELOAD_PATH)) return base
+  return (base.trim() === '' ? '' : base.trim() + ' ') + PRELOAD_REQUIRE
+}
+
+export function prepareSubprocessSpec(spec) {
+  if (!spec || typeof spec !== 'object') return spec
+  const env = spec.env && typeof spec.env === 'object' ? spec.env : {}
+  const argv = Array.isArray(spec.argv) ? spec.argv.map(String) : []
+  const isPtc = env.DSH_PTC_RUNTIME_NODE === '1' || argv.some((a) => /dsh-ptc-runtime-node[\\/].*process\.js$/i.test(a))
+  const first = (argv[0] || '').replace(/^.*[\\/]/, '').toLowerCase()
+  const isShell = /^(?:pwsh|powershell|bash|sh|zsh|cmd)(?:\.exe)?$/.test(first)
+  if (!isPtc && !isShell) return spec
+  const nextEnv = Object.assign({}, env)
+  nextEnv.NODE_OPTIONS = makeNodeOptions(env.NODE_OPTIONS)
+  nextEnv.STEWARD_DOWNLOAD_GUARD = '1'
+  return Object.assign({}, spec, { env: nextEnv })
+}
+
+export function installSubprocessGuard(scope) {
+  const runtime = scope.subprocess || scope.get?.('subprocess')
+  if (!runtime) return () => {}
+  const originals = new Map()
+  for (const method of ['spawn', 'spawnTerminal']) {
+    const original = runtime[method]
+    if (typeof original !== 'function' || original.__stewardGuard === true) continue
+    const wrapped = function stewardGuardedSpawn(spec) {
+      return original.call(this, prepareSubprocessSpec(spec))
+    }
+    wrapped.__stewardGuard = true
+    try { runtime[method] = wrapped; originals.set(method, original) } catch { /* non-writable service surface */ }
+  }
+  return () => {
+    for (const [method, original] of originals) {
+      try { if (runtime[method] && runtime[method].__stewardGuard === true) runtime[method] = original } catch { /* ignore */ }
+    }
+  }
+}
+
+function installTakeover(scope, manager) {
+  const disposers = []
+  const add = (value) => { if (typeof value === 'function' || (value && typeof value.dispose === 'function')) disposers.push(value) }
+
+  try {
+    if (scope.systemPrompt && typeof scope.systemPrompt.section === 'function') {
+      add(scope.systemPrompt.section({ name: PROMPT_SECTION, order: 490, text: SYSTEM_PROMPT }))
+    }
+  } catch { /* ignore */ }
+
+  try {
+    if (scope.tools && typeof scope.tools.register === 'function') {
+      add(scope.tools.register(createDownloadTool(manager)))
+      add(scope.tools.register(createTasksTool(manager)))
+    }
+  } catch { /* ignore */ }
+
+  try {
+    const requireFromHere = createRequire(import.meta.url)
+    const installed = installDesktopTakeover(requireFromHere('electron'), manager)
+    if (installed && installed.installed === true) add(installed.dispose)
+  } catch { /* 非 Electron 环境或没有 file-save handler 时跳过 */ }
+
+  try { add(installPluginDownloadBroker(manager)) } catch { /* ignore */ }
+  try { add(installHostFetchTakeover(manager)) } catch { /* ignore */ }
+
+  try {
+    if (scope.tools && typeof scope.tools.guard === 'function') {
+      add(scope.tools.guard(guardToolCall))
+    } else if (typeof scope.on === 'function') {
+      add(scope.on('tools/pre-execute', (exec) => {
+        const decision = guardToolCallDetailed(exec)
+        return decision ? { kind: 'deny', reason: decision.reason, info: decision } : undefined
+      }, { prepend: true }))
+    }
+  } catch { /* ignore */ }
+
+
+  return () => { for (const dispose of disposers.reverse()) disposeOf(dispose) }
+}
+
+export function apply(ctx) {
+  // Plugin reloads are a normal part of DSH operation: hand unfinished work
+  // back to the queue so a short disable/enable cycle resumes instead of
+  // stranding the task until someone clicks "继续".
+  const manager = new DownloadManager({ resumeInterrupted: true })
+  loadSettings(manager)
+  manager.pluginInfo = { name, pid: process.pid, preloadPath: PRELOAD_PATH, version: PACKAGE_VERSION }
+
+  try { ctx.provide('stewardDownload', manager) } catch { /* ignore */ }
+  const sdk = createStewardSdk(manager, { caller: 'dsh-plugin' })
+  try { ctx.provide('stewardDownloadSdk', sdk) } catch { /* ignore */ }
+
+  const install = (scope) => {
+    scope.effect(() => installTakeover(scope, manager), 'dl-steward: P1 takeover')
+  }
+  if (typeof ctx.inject === 'function') {
+    try { ctx.inject(['tools', 'systemPrompt'], install) } catch { install(ctx) }
+    try { ctx.inject(['subprocess'], (scope) => { scope.effect(() => installSubprocessGuard(scope), 'dl-steward: subprocess guard') }) } catch { /* subprocess is optional */ }
+    try { ctx.inject(['webServer'], (scope) => { scope.effect(() => installRoutes(scope, manager), 'dl-steward: task routes') }) } catch { /* webServer is optional */ }
+    try {
+      ctx.inject(['pluginManager'], (scope) => {
+        scope.effect(() => {
+          const pluginManager = scope.pluginManager || (typeof scope.get === 'function' ? scope.get('pluginManager') : null)
+          manager.__stewardInspectGhd = () => inspectGhdPlugin(pluginManager)
+          const bridge = wrapPluginManager(pluginManager, manager)
+          return () => {
+            bridge.dispose()
+            if (typeof manager.__stewardInspectGhd === 'function') manager.__stewardInspectGhd = null
+          }
+        }, 'dl-steward: plugin manager install bridge')
+      })
+    } catch { /* pluginManager is optional */ }
+  } else {
+    install(ctx)
+    ctx.effect(() => installRoutes(ctx, manager), 'dl-steward: task routes')
+  }
+
+  try {
+    ctx.effect(() => scheduleGhdAutoDisable(ctx, { enabled: () => readSettings(manager).disableGhd !== false }), 'dl-steward: GHD conflict auto-disable')
+  } catch (error) {
+    try { ctx.logger?.warn?.('[dl-steward] Failed to schedule GHD conflict guard: ' + errorMessage(error)) } catch { /* ignore */ }
+  }
+
+  ctx.effect(() => () => {
+    try { sdk.dispose() } catch { /* ignore */ }
+    try { manager.dispose() } catch { /* ignore */ }
+  }, 'dl-steward: downloader cleanup')
+}
+
+export { createStewardSdk, StewardSdk, StewardSdkError } from './lib/sdk.js'
+export const __testing = { createDownloadTool, createTasksTool, createTasksHandler, settingsPayload, prepareSubprocessSpec, installSubprocessGuard, makeNodeOptions, PRELOAD_PATH, GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin, readSettings, updateSettings, wrapPluginManager, resolveOpenTarget, openWithDefaultApp, installPluginDownloadBroker, installHostFetchTakeover }

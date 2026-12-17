@@ -1,0 +1,1976 @@
+/**
+ * dsh-dl-steward — client half (task UI).
+ *
+ * Progress pill in conversation.input.dock + expandable task center:
+ *  - polls GET /dl-steward/tasks while visible
+ *  - pause / resume / cancel / remove / clear-ended via same-origin POST /dl-steward/tasks/action
+ *  - errors stay visible for only 5 seconds, then disappear automatically
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-dl-steward',
+  factory: function (require) {
+    'use strict'
+
+    var React = require('react')
+    var h = React.createElement
+    var TASKS_URL = '/dl-steward/tasks'
+    var ACTION_URL = '/dl-steward/tasks/action'
+    var SETTINGS_URL = '/dl-steward/settings'
+    var OPEN_URL = '/dl-steward/open'
+    var SLOW_BPS = 200 * 1024
+    var POLL_MS = 1200
+    var IDLE_POLL_MS = 3500
+    var FAIL_POLL_MS = 7000
+    var REQUEST_TIMEOUT_MS = 12000
+    var csrfToken = ''
+    var pluginContext = null
+    var ERROR_NOTICE_MS = 5000
+    var SUMMARY_MAX_SEGMENTS = 5
+    var LS_KEY = 'dsh-dl-steward.expanded'
+    var STATUS_LABEL = {
+      queued: '排队中', connecting: '连接中', downloading: '下载中', paused: '已暂停', waiting_network: '等待网络',
+      completed: '已完成', failed: '失败', cancelled: '已取消', skipped: '已跳过',
+    }
+    var STATUS_ICON = {
+  queued: '…', connecting: '↻', downloading: '↓', paused: '⏸', waiting_network: '↻',
+      completed: '✓', failed: '!', cancelled: '×', skipped: '→',
+    }
+    var ACTIVE_STATUS = { queued: true, connecting: true, downloading: true, paused: true, waiting_network: true }
+    var RUNNING_STATUS = { queued: true, connecting: true, downloading: true, waiting_network: true }
+    var TERMINAL_STATUS = { completed: true, failed: true, cancelled: true, skipped: true }
+
+    function formatBytes(n) {
+      if (typeof n !== 'number' || !isFinite(n) || n <= 0) return '0 B'
+      var units = ['B', 'KB', 'MB', 'GB', 'TB']
+      var i = 0
+      var v = n
+      while (v >= 1024 && i < units.length - 1) { v = v / 1024; i += 1 }
+      return (i === 0 || v >= 100 ? Math.round(v) : v.toFixed(1)) + ' ' + units[i]
+    }
+
+    function formatEta(seconds) {
+      if (typeof seconds !== 'number' || !isFinite(seconds) || seconds <= 0) return ''
+      var s = Math.round(seconds)
+      if (s < 60) return s + '秒'
+      var m = Math.floor(s / 60)
+      var r = s % 60
+      if (m < 60) return m + '分' + (r < 10 ? '0' : '') + r + '秒'
+      var hh = Math.floor(m / 60)
+      var mm = m % 60
+      return hh + '时' + (mm < 10 ? '0' : '') + mm + '分'
+    }
+
+    function clampPct(value) {
+      if (typeof value !== 'number' || !isFinite(value)) return 0
+      return Math.max(0, Math.min(100, value))
+    }
+
+    function taskPct(task) {
+      if (task.status === 'completed') return 100
+      if (typeof task.progress === 'number') return clampPct(task.progress)
+      if (task.size > 0 && task.received > 0) return clampPct(task.received / task.size * 100)
+      return 0
+    }
+
+    function taskCreatedMs(task) {
+      var value = task && task.createdAt
+      var ms = typeof value === 'number' ? value : Date.parse(value)
+      return isFinite(ms) ? ms : 0
+    }
+
+    // 正在进行的任务优先；同组内按添加时间从新到旧，已结束的任务排在后面。
+    function sortTasksForDisplay(tasks) {
+      return (Array.isArray(tasks) ? tasks : []).map(function (task, index) {
+        return { task: task, index: index }
+      }).sort(function (a, b) {
+        var aEnded = TERMINAL_STATUS[a.task.status] === true
+        var bEnded = TERMINAL_STATUS[b.task.status] === true
+        if (aEnded !== bEnded) return aEnded ? 1 : -1
+        var diff = taskCreatedMs(b.task) - taskCreatedMs(a.task)
+        return diff || (b.index - a.index)
+      }).map(function (item) { return item.task })
+    }
+
+    function describeError(error) {
+      var text = error && typeof error === 'object' && error.message ? String(error.message) : String(error == null ? '' : error)
+      var name = error && typeof error === 'object' && error.name ? String(error.name) : ''
+      if (name === 'AbortError' || name === 'TimeoutError' || /aborted|timed out|timeout/i.test(text)) return '读取进度超时：dsh-dl-steward 服务没有响应'
+      if (/Failed to fetch|NetworkError|Load failed|fetch failed/i.test(text)) return '无法连接本地下载服务，请稍后重试'
+      var code = error && error.code ? '[' + error.code + '] ' : ''
+      var action = error && error.action ? ' · ' + error.action : ''
+      return (code + (text || '未知错误') + action).trim()
+    }
+
+    function rememberSecurity(res, body) {
+      if (body && typeof body.csrfToken === 'string' && body.csrfToken !== '') csrfToken = body.csrfToken
+    }
+
+    function apiError(result) {
+      var body = result && result.body ? result.body : {}
+      var error = new Error(body.error || ('服务返回 HTTP ' + (result && result.res ? result.res.status : '?')))
+      if (body.errorCode) error.code = String(body.errorCode)
+      if (body.errorAction) error.action = String(body.errorAction)
+      error.retryable = body.retryable === true
+      return error
+    }
+
+    function readJsonResponse(res) {
+      return res.json().catch(function () { return null }).then(function (body) { return { res: res, body: body } })
+    }
+
+    function useTaskFeed() {
+      var statePair = React.useState({ tasks: [], loaded: false, version: '' })
+      var state = statePair[0]
+      var setState = statePair[1]
+      var noticePair = React.useState('')
+      var notice = noticePair[0]
+      var setNotice = noticePair[1]
+      var noticeTimer = React.useRef(null)
+
+      function flash(message) {
+        setNotice(message)
+        if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+        noticeTimer.current = window.setTimeout(function () {
+          noticeTimer.current = null
+          setNotice('')
+        }, ERROR_NOTICE_MS)
+      }
+
+      React.useEffect(function () {
+        return function () {
+          if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+        }
+      }, [])
+
+      React.useEffect(function () {
+        var alive = true
+        var timer = null
+        var busy = false
+
+        function schedule(ms) {
+          if (!alive) return
+          if (timer) window.clearTimeout(timer)
+          timer = window.setTimeout(tick, ms)
+        }
+
+        function tick() {
+          if (!alive) return
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') { schedule(IDLE_POLL_MS); return }
+          if (busy) return
+          busy = true
+          var controller = typeof AbortController === 'function' ? new AbortController() : null
+          var guard = window.setTimeout(function () { if (controller) { try { controller.abort() } catch (error) { /* ignore */ } } }, REQUEST_TIMEOUT_MS)
+          Promise.resolve()
+            .then(function () { return fetch(TASKS_URL, { method: 'GET', cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller ? controller.signal : undefined }) })
+            .then(readJsonResponse)
+            .then(function (result) {
+              if (!alive) return
+              rememberSecurity(result.res, result.body)
+              if (!result.res.ok || !result.body || result.body.ok !== true) throw apiError(result)
+              var tasks = Array.isArray(result.body.tasks) ? result.body.tasks : []
+              setState(function (prev) {
+                return { tasks: tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '' }
+              })
+              return tasks.some(function (task) { return RUNNING_STATUS[task.status] === true })
+            })
+            .catch(function (error) {
+              if (!alive) return false
+              flash(describeError(error))
+              return null
+            })
+            .then(function (isRunning) {
+              window.clearTimeout(guard)
+              busy = false
+              if (!alive) return
+              schedule(isRunning === null ? FAIL_POLL_MS : (isRunning ? POLL_MS : IDLE_POLL_MS))
+            })
+        }
+
+        function onVisibility() {
+          if (typeof document !== 'undefined' && document.visibilityState === 'visible') schedule(30)
+        }
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+        tick()
+        return function () {
+          alive = false
+          if (timer) window.clearTimeout(timer)
+          if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+        }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [])
+
+      function act(action, id) {
+        var controller = typeof AbortController === 'function' ? new AbortController() : null
+        var guard = window.setTimeout(function () { if (controller) { try { controller.abort() } catch (error) { /* ignore */ } } }, REQUEST_TIMEOUT_MS)
+        return Promise.resolve()
+          .then(function () {
+            return fetch(ACTION_URL, {
+              method: 'POST', cache: 'no-store',
+              headers: { 'content-type': 'application/json', Accept: 'application/json', 'x-steward-csrf': csrfToken },
+              body: JSON.stringify({ action: action, id: id || '' }),
+              signal: controller ? controller.signal : undefined,
+            })
+          })
+          .then(readJsonResponse)
+          .then(function (result) {
+            window.clearTimeout(guard)
+            rememberSecurity(result.res, result.body)
+            if (!result.res.ok || !result.body || result.body.ok !== true) throw apiError(result)
+            if (Array.isArray(result.body.tasks)) {
+              setState(function (prev) {
+                return { tasks: result.body.tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '' }
+              })
+            }
+            return result.body
+          })
+          .catch(function (error) {
+            window.clearTimeout(guard)
+            flash(describeError(error))
+            throw error
+          })
+      }
+
+      return { state: state, notice: notice, flash: flash, act: act }
+    }
+
+    function Ring(props) {
+      var pct = clampPct(props.pct || 0)
+      var r = 5.5
+      var c = 2 * Math.PI * r
+      var on = c * pct / 100
+      return h('svg', { width: 16, height: 16, viewBox: '0 0 14 14', 'aria-hidden': 'true', style: { flex: '0 0 auto', color: props.color || 'inherit', transition: 'color 200ms ease' } },
+        h('circle', { cx: 7, cy: 7, r: r, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, opacity: 0.24 }),
+        h('circle', { cx: 7, cy: 7, r: r, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeDasharray: on + ' ' + c, transform: 'rotate(-90 7 7)', style: { transition: 'stroke-dasharray 400ms linear' } })
+      )
+    }
+
+    function Chevron(props) {
+      return h('svg', { width: 10, height: 10, viewBox: '0 0 10 10', 'aria-hidden': 'true', style: { display: 'block' } },
+        h('path', { d: 'M2 6.2 L5 3.2 L8 6.2', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })
+      )
+    }
+
+    function TrashIcon() {
+      return h('svg', { width: 12, height: 12, viewBox: '0 0 14 14', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+        h('path', { d: 'M2.6 4h8.8' }), h('path', { d: 'M5.6 4V2.9h2.8V4' }), h('path', { d: 'M3.8 4l.5 7.1h5.4L10.2 4' }), h('path', { d: 'M6 6.2v3' }), h('path', { d: 'M8 6.2v3' })
+      )
+    }
+
+    var css = `
+/* ── dsh-dl-steward / compact task panel ───────────────────────── */
+.steward-fd-pill{
+  position:relative;display:flex;flex-direction:column;align-self:center;flex:0 0 auto;
+  box-sizing:border-box;width:min(calc(95% - 30.4px),866.4px);max-width:calc(100% - 32px);min-width:0;
+  min-height:18px;margin:1px auto -1px;overflow:hidden;pointer-events:auto;
+  container-type:inline-size;container-name:steward-dock;
+  font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",ui-sans-serif,system-ui,sans-serif;
+  font-size:11px;line-height:1.25;font-variant-numeric:tabular-nums;
+  transition:background-color .2s ease,color .2s ease,border-color .16s ease,border-radius .18s ease,box-shadow .2s ease;
+}
+.steward-fd-pill.steward-fd-dark{
+  --steward-bg:#191c28;--steward-border:rgba(154,169,207,.20);--steward-line:rgba(154,169,207,.105);
+  --steward-text:#e9edfa;--steward-text-2:#bdc8e1;--steward-muted:#9ba8c4;--steward-faint:#8d9bb8;
+  --steward-track:rgba(150,166,205,.065);--steward-head-bg:rgba(150,166,205,.035);--steward-row-hover:rgba(150,166,205,.058);
+  --steward-head-hover:rgba(150,166,205,.07);
+  --steward-control-bg:rgba(150,166,205,.055);--steward-control-border:rgba(150,166,205,.18);--steward-control-hover:rgba(150,166,205,.125);
+  --steward-seg-track:rgba(150,166,205,.17);
+  --steward-blue:#83b5ff;--steward-blue-soft:rgba(94,158,255,.13);--steward-blue-border:rgba(123,176,255,.32);
+  --steward-green:#5edb96;--steward-green-soft:rgba(94,219,150,.10);--steward-green-border:rgba(94,219,150,.25);
+  --steward-amber:#f3bd67;--steward-amber-soft:rgba(243,189,103,.11);--steward-amber-border:rgba(243,189,103,.27);
+  --steward-red:#f68c95;--steward-red-soft:rgba(246,140,149,.10);--steward-red-border:rgba(246,140,149,.26);
+  --steward-gray:#8e9bb4;--steward-gray-soft:rgba(142,155,180,.10);
+  --steward-fill-blue:rgba(105,165,255,.25);--steward-edge-blue:rgba(137,188,255,.90);
+  --steward-fill-green:rgba(74,222,128,.18);--steward-edge-green:rgba(134,239,172,.82);
+  --steward-fill-amber:rgba(251,191,36,.21);--steward-edge-amber:rgba(253,224,71,.86);
+  --steward-fill-red:rgba(248,113,113,.23);--steward-edge-red:rgba(252,165,165,.88);
+  --steward-fill-gray:rgba(148,163,184,.13);--steward-edge-gray:rgba(148,163,184,.50);
+  --steward-progress-bg:rgba(94,158,255,.26);--steward-progress-fill:rgba(94,158,255,.55);
+  --steward-progress-paused-bg:rgba(243,189,103,.22);--steward-progress-paused-fill:rgba(243,189,103,.42);
+  --steward-progress-queued-bg:rgba(142,155,180,.20);--steward-progress-queued-fill:rgba(142,155,180,.32);
+  --steward-progress-outline:rgba(154,169,207,.18);
+  --steward-shadow-pill:0 2px 12px rgba(5,9,22,.24),inset 0 1px 0 rgba(255,255,255,.028);
+  --steward-shadow-open:0 12px 30px rgba(4,8,20,.34),inset 0 1px 0 rgba(255,255,255,.035);
+}
+.steward-fd-pill.steward-fd-light{
+  --steward-bg:#fbfcff;--steward-border:rgba(66,86,130,.18);--steward-line:rgba(66,86,130,.105);
+  --steward-text:#20283b;--steward-text-2:#455470;--steward-muted:#5d6b85;--steward-faint:#62708a;
+  --steward-track:rgba(90,113,162,.065);--steward-head-bg:rgba(90,113,162,.04);--steward-row-hover:rgba(90,113,162,.045);
+  --steward-head-hover:rgba(90,113,162,.055);
+  --steward-control-bg:rgba(90,113,162,.05);--steward-control-border:rgba(74,94,140,.17);--steward-control-hover:rgba(90,113,162,.11);
+  --steward-seg-track:rgba(74,94,140,.15);
+  --steward-blue:#1d58d4;--steward-blue-soft:rgba(37,99,235,.085);--steward-blue-border:rgba(37,99,235,.22);
+  --steward-green:#0d7740;--steward-green-soft:rgba(22,163,74,.085);--steward-green-border:rgba(22,163,74,.22);
+  --steward-amber:#8e5005;--steward-amber-soft:rgba(217,140,38,.105);--steward-amber-border:rgba(190,120,24,.25);
+  --steward-red:#b83242;--steward-red-soft:rgba(210,90,80,.085);--steward-red-border:rgba(210,90,80,.23);
+  --steward-gray:#69758c;--steward-gray-soft:rgba(105,117,140,.09);
+  --steward-fill-blue:rgba(59,130,246,.115);--steward-edge-blue:rgba(37,99,235,.60);
+  --steward-fill-green:rgba(52,168,83,.115);--steward-edge-green:rgba(40,140,70,.52);
+  --steward-fill-amber:rgba(217,140,38,.13);--steward-edge-amber:rgba(190,115,20,.58);
+  --steward-fill-red:rgba(210,90,80,.12);--steward-edge-red:rgba(185,65,55,.56);
+  --steward-fill-gray:rgba(128,128,128,.085);--steward-edge-gray:rgba(128,128,128,.38);
+  --steward-progress-bg:rgba(37,99,235,.14);--steward-progress-fill:rgba(37,99,235,.34);
+  --steward-progress-paused-bg:rgba(217,140,38,.18);--steward-progress-paused-fill:rgba(217,140,38,.40);
+  --steward-progress-queued-bg:rgba(105,117,140,.15);--steward-progress-queued-fill:rgba(105,117,140,.28);
+  --steward-progress-outline:rgba(66,86,130,.16);
+  --steward-shadow-pill:0 2px 10px rgba(39,57,105,.09),inset 0 1px 0 rgba(255,255,255,.85);
+  --steward-shadow-open:0 12px 28px rgba(39,57,105,.13),inset 0 1px 0 rgba(255,255,255,.85);
+}
+.steward-fd-pill, .steward-fd-pill *{box-sizing:border-box}
+.steward-fd-pill{background:var(--steward-bg);color:var(--steward-text);border:1px solid var(--steward-border);box-shadow:var(--steward-shadow-pill)}
+.steward-fd-pill[data-expanded="true"]{border-radius:14px;box-shadow:var(--steward-shadow-open)}
+.steward-fd-pill[data-expanded="false"]{border-radius:999px;min-height:18px}
+.steward-fd-pill[data-notice="true"]{border-color:rgba(210,90,80,.48)}
+.steward-fd-pill .steward-fd-head{position:relative;display:flex;align-items:center;flex-wrap:nowrap;gap:6px;flex:0 0 auto;min-width:0;min-height:20px;padding:0 8px;overflow:hidden;white-space:nowrap;cursor:pointer;user-select:none;transition:background-color .15s ease}
+.steward-fd-pill .steward-fd-head:hover{background:var(--steward-head-hover)}
+.steward-fd-pill[data-expanded="false"] .steward-fd-head{border-radius:999px}
+.steward-fd-pill[data-expanded="false"] .steward-fd-head{min-height:18px}
+.steward-fd-pill[data-expanded="true"] .steward-fd-head:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:-3px;border-radius:12px}
+.steward-fd-pill .steward-fd-head > svg{width:12px;height:12px}
+.steward-fd-pill .steward-fd-title{position:relative;z-index:1;display:flex;align-items:center;justify-content:flex-start;flex:1 1 auto;min-width:0;height:18px;padding:0 8px;overflow:hidden;border-radius:5px;text-align:left;white-space:nowrap;font-size:11px;font-weight:600;line-height:18px;letter-spacing:.01em;pointer-events:none}
+.steward-fd-pill .steward-fd-title[data-progress="true"]{min-width:132px}
+.steward-fd-pill[data-expanded="false"] .steward-fd-title{height:16px;line-height:16px}
+.steward-fd-pill .steward-fd-title-text{position:relative;z-index:1;display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.steward-fd-pill .steward-fd-title-progress{position:absolute;inset:0;z-index:0;display:flex;gap:1.5px;overflow:hidden;border-radius:5px;box-shadow:inset 0 0 0 1px var(--steward-progress-outline)}
+.steward-fd-pill .steward-fd-title-progress .steward-fd-segment{position:relative;flex:1 1 0;min-width:0;height:100%;overflow:hidden;background:var(--steward-progress-bg)}
+.steward-fd-pill .steward-fd-title-progress .steward-fd-segment-fill{display:block;height:100%;background:var(--steward-progress-fill);transition:width .45s linear,background-color .2s ease}
+.steward-fd-pill .steward-fd-title-progress .steward-fd-segment-label{position:absolute;inset:0;z-index:2;display:block;min-width:0;padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;color:var(--steward-text);font-size:10px;font-weight:600;line-height:inherit;letter-spacing:.005em;pointer-events:none}
+.steward-fd-pill .steward-fd-title-progress .steward-fd-segment[data-status="paused"]{background:var(--steward-progress-paused-bg)}
+.steward-fd-pill .steward-fd-title-progress .steward-fd-segment[data-status="paused"] .steward-fd-segment-fill{background:var(--steward-progress-paused-fill)}
+.steward-fd-pill .steward-fd-title-progress .steward-fd-segment[data-status="queued"]{background:var(--steward-progress-queued-bg)}
+.steward-fd-pill .steward-fd-title-progress .steward-fd-segment[data-status="queued"] .steward-fd-segment-fill{background:var(--steward-progress-queued-fill)}
+.steward-fd-pill .steward-fd-title-progress .steward-fd-segment[data-status="connecting"] .steward-fd-segment-fill{opacity:.78}
+.steward-fd-pill .steward-fd-head-right{display:flex;align-items:center;justify-content:flex-end;gap:4px;flex:0 0 auto;min-width:0;overflow:hidden;white-space:nowrap}
+.steward-fd-pill .steward-fd-summary-overflow{flex:0 0 auto;color:var(--steward-muted);font-size:11px;font-weight:500;line-height:18px;white-space:nowrap}
+.steward-fd-pill .steward-fd-summary-meta{flex:0 1 auto;min-width:0;max-width:220px;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-muted);font-size:11px;font-weight:400}
+/* 段数超出可展示上限时优先保留「另有 N 个任务」，不再挤占位置的明细。 */
+.steward-fd-pill .steward-fd-summary-overflow ~ .steward-fd-summary-meta{display:none}
+.steward-fd-pill .steward-fd-warn-badge{display:grid;place-items:center;flex:0 0 auto;width:15px;height:15px;border-radius:50%;border:1px solid var(--steward-red-border);background:var(--steward-red-soft);color:var(--steward-red);font-size:9.5px;font-weight:700;line-height:1}
+.steward-fd-pill .steward-fd-notice-text{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-red);font-size:11px;font-weight:500}
+.steward-fd-pill .steward-fd-clear{display:inline-flex;align-items:center;justify-content:center;gap:3px;flex:0 0 auto;height:16px;margin:0;padding:0 4px;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--steward-muted);font-family:inherit;font-size:11px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;transition:color .14s ease,background-color .14s ease,border-color .14s ease}
+.steward-fd-pill .steward-fd-clear:hover{color:var(--steward-red);background:var(--steward-red-soft);border-color:var(--steward-red-border)}
+.steward-fd-pill .steward-fd-clear:focus-visible, .steward-fd-pill .steward-fd-btn:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:1px}
+.steward-fd-pill .steward-fd-chevron{display:grid;place-items:center;flex:0 0 auto;width:10px;height:10px;color:var(--steward-muted);transition:transform .18s ease}
+.steward-fd-pill[data-expanded="true"] .steward-fd-chevron{transform:rotate(180deg)}
+.steward-fd-pill .steward-fd-hint{padding:4px 11px;border-top:1px solid var(--steward-line);color:var(--steward-green);font-size:11px;line-height:16px;white-space:normal}
+.steward-fd-pill .steward-fd-body{display:flex;flex-direction:column;align-self:stretch;min-width:0;border-top:1px solid var(--steward-line)}
+.steward-fd-pill .steward-fd-tools{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--steward-line);flex-wrap:wrap}
+.steward-fd-pill .steward-fd-search{flex:1 1 150px;min-width:110px;height:26px;padding:0 9px;border:1px solid var(--steward-control-border);border-radius:8px;background:var(--steward-control-bg);color:var(--steward-text);font:inherit;font-size:12px;outline:none}
+.steward-fd-pill .steward-fd-search:focus{border-color:var(--steward-blue);box-shadow:0 0 0 2px var(--steward-blue-soft)}
+.steward-fd-pill .steward-fd-filters{display:flex;gap:3px;flex:0 0 auto}
+.steward-fd-pill .steward-fd-filter{height:26px;padding:0 8px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--steward-sub);font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}
+.steward-fd-pill .steward-fd-filter[data-active="true"]{border-color:var(--steward-blue);background:var(--steward-blue-soft);color:var(--steward-text);font-weight:650}
+.steward-fd-pill .steward-fd-filter:focus-visible,.steward-fd-pill .steward-fd-search:focus-visible{outline:2px solid var(--steward-blue);outline-offset:1px}
+.steward-fd-pill .steward-fd-empty{display:flex;align-items:center;justify-content:center;box-sizing:border-box;height:29px;min-height:29px;padding:0 10px;text-align:center;color:var(--steward-sub);font-size:12px;line-height:1.2}
+.steward-fd-pill .steward-fd-scroll{display:flex;flex-direction:column;max-height:145px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--steward-control-border) transparent}
+.steward-fd-pill .steward-fd-scroll::-webkit-scrollbar{width:6px}
+.steward-fd-pill .steward-fd-scroll::-webkit-scrollbar-thumb{border-radius:99px;background:var(--steward-control-border)}
+.steward-fd-pill .steward-fd-scroll::-webkit-scrollbar-track{background:transparent}
+.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row{display:grid;grid-template-columns:76px minmax(150px,1.65fr) 48px minmax(132px,1fr) 204px;align-items:center;column-gap:10px;min-width:0;padding:0 10px}
+.steward-fd-pill .steward-fd-cols{height:24px;flex:0 0 auto;border-bottom:1px solid var(--steward-line);background:var(--steward-head-bg);color:var(--steward-faint);font-size:11px;font-weight:600;letter-spacing:.025em;line-height:1;white-space:nowrap;text-align:center}
+.steward-fd-pill .steward-fd-cols > span{min-width:0}
+.steward-fd-pill .steward-fd-col-pct, .steward-fd-pill .steward-fd-col-ops{text-align:center}
+.steward-fd-pill .steward-fd-pct{text-align:center}
+.steward-fd-pill .steward-fd-row-wrap{flex:0 0 auto;min-width:0}
+.steward-fd-pill .steward-fd-row{min-height:28px;padding-top:2px;padding-bottom:2px;border-bottom:1px solid var(--steward-line);transition:background-color .12s ease}
+.steward-fd-pill .steward-fd-row-wrap:last-child .steward-fd-row{border-bottom-color:transparent}
+.steward-fd-pill .steward-fd-row:hover{background:var(--steward-row-hover)}
+.steward-fd-pill .steward-fd-file{position:relative;display:flex;align-items:center;align-self:center;min-width:0;width:100%;height:20px;border-radius:6px;overflow:hidden;background:var(--steward-track);isolation:isolate}
+.steward-fd-pill .steward-fd-file-fill{position:absolute;inset:0 auto 0 0;max-width:100%;border-radius:6px 3px 3px 6px;pointer-events:none;transition:width .45s linear,background-color .2s ease}
+.steward-fd-pill .steward-fd-file-fill[data-status="downloading"], .steward-fd-pill .steward-fd-file-fill[data-status="queued"], .steward-fd-pill .steward-fd-file-fill[data-status="connecting"]{background:var(--steward-fill-blue)}
+.steward-fd-pill .steward-fd-file-fill[data-status="completed"]{background:var(--steward-fill-green);border-radius:6px}
+.steward-fd-pill .steward-fd-file-fill[data-status="paused"], .steward-fd-pill .steward-fd-file-fill[data-status="skipped"]{background:var(--steward-fill-amber)}
+.steward-fd-pill .steward-fd-file-fill[data-status="failed"]{background:var(--steward-fill-red)}
+.steward-fd-pill .steward-fd-file-fill[data-status="cancelled"]{background:var(--steward-fill-gray)}
+.steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="downloading"], .steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="queued"], .steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="connecting"]{box-shadow:inset -1.5px 0 0 var(--steward-edge-blue)}
+.steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="paused"], .steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="skipped"]{box-shadow:inset -1.5px 0 0 var(--steward-edge-amber)}
+.steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="failed"]{box-shadow:inset -1.5px 0 0 var(--steward-edge-red)}
+.steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="cancelled"]{box-shadow:inset -1.5px 0 0 var(--steward-edge-gray)}
+.steward-fd-pill .steward-fd-file-name{position:relative;z-index:1;display:block;width:100%;min-width:0;padding:0 7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;color:var(--steward-text);font-size:11px;font-weight:600;line-height:20px;letter-spacing:.005em}
+.steward-fd-pill .steward-fd-status{display:inline-flex;align-items:center;justify-self:center;gap:4px;height:20px;padding:0 6px;border:1px solid transparent;border-radius:999px;font-size:11px;font-weight:600;line-height:1;white-space:nowrap}
+.steward-fd-pill .steward-fd-status-dot{width:4.5px;height:4.5px;border-radius:50%;background:currentColor;flex:0 0 auto}
+.steward-fd-pill .steward-fd-status-icon{display:none;font-style:normal;font-size:11px;font-weight:700;line-height:1;text-align:center}
+.steward-fd-pill .steward-fd-status[data-status="downloading"], .steward-fd-pill .steward-fd-status[data-status="queued"], .steward-fd-pill .steward-fd-status[data-status="connecting"]{color:var(--steward-blue);background:var(--steward-blue-soft);border-color:var(--steward-blue-border)}
+.steward-fd-pill .steward-fd-status[data-status="downloading"] .steward-fd-status-dot{animation:steward-pulse 1.8s ease-in-out infinite}
+.steward-fd-pill .steward-fd-status[data-status="completed"]{color:var(--steward-green);background:var(--steward-green-soft);border-color:var(--steward-green-border)}
+.steward-fd-pill .steward-fd-status[data-status="paused"], .steward-fd-pill .steward-fd-status[data-status="skipped"]{color:var(--steward-amber);background:var(--steward-amber-soft);border-color:var(--steward-amber-border)}
+.steward-fd-pill .steward-fd-status[data-status="failed"]{color:var(--steward-red);background:var(--steward-red-soft);border-color:var(--steward-red-border)}
+.steward-fd-pill .steward-fd-status[data-status="cancelled"]{color:var(--steward-gray);background:var(--steward-gray-soft);border-color:transparent}
+@keyframes steward-pulse{0%,100%{opacity:1}50%{opacity:.42}}
+.steward-fd-pill .steward-fd-pct{min-width:0;font-size:11px;font-weight:600;color:var(--steward-text-2);white-space:nowrap}
+.steward-fd-pill .steward-fd-size{display:flex;justify-content:center;min-width:0;overflow:hidden;white-space:nowrap;text-align:center}
+.steward-fd-pill .steward-fd-size-wide{display:flex;flex:0 1 auto;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:0;max-width:100%;text-align:center}
+.steward-fd-pill .steward-fd-size-compact{display:none}
+.steward-fd-pill .steward-fd-amount{max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:center;color:var(--steward-text-2);font-size:11px;line-height:11px;font-variant-numeric:tabular-nums}
+.steward-fd-pill .steward-fd-detail{max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:center;color:var(--steward-muted);font-size:11px;line-height:11px;letter-spacing:.005em}
+.steward-fd-pill .steward-fd-detail[data-error="true"]{color:var(--steward-red)}
+.steward-fd-pill .steward-fd-actions{display:flex;align-items:center;justify-content:center;gap:4px;min-width:0;white-space:nowrap}
+.steward-fd-pill .steward-fd-btn{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;height:24px;min-width:0;margin:0;padding:0 7px;border:1px solid var(--steward-control-border);border-radius:5px;background:var(--steward-control-bg);color:var(--steward-text-2);font-family:inherit;font-size:11px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,border-color .14s ease,color .14s ease,opacity .14s ease}
+.steward-fd-pill .steward-fd-btn:hover:not(:disabled){background:var(--steward-control-hover);border-color:var(--steward-control-border);color:var(--steward-text)}
+.steward-fd-pill .steward-fd-btn:disabled{opacity:.45;cursor:default}
+.steward-fd-pill .steward-fd-btn.steward-fd-primary{color:var(--steward-blue);border-color:var(--steward-blue-border);background:var(--steward-blue-soft)}
+.steward-fd-pill .steward-fd-btn.steward-fd-primary:hover:not(:disabled){color:var(--steward-blue);border-color:var(--steward-blue-border);background:var(--steward-blue-soft);filter:brightness(1.08)}
+.steward-fd-pill .steward-fd-btn.steward-fd-danger:hover:not(:disabled){color:var(--steward-red);border-color:var(--steward-red-border);background:var(--steward-red-soft)}
+.steward-fd-pill .steward-fd-btn.steward-fd-warn{color:var(--steward-amber);border-color:var(--steward-amber-border);background:var(--steward-amber-soft)}
+.steward-fd-pill .steward-fd-btn.steward-fd-warn:hover:not(:disabled){color:var(--steward-amber);border-color:var(--steward-amber-border);background:var(--steward-amber-soft);filter:brightness(1.08)}
+.steward-fd-pill .steward-fd-more{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:5px 10px 6px;border-top:1px dashed var(--steward-line);background:var(--steward-head-bg)}
+.steward-fd-pill .steward-fd-diag{flex:1 0 100%;padding:2px 6px;border-radius:5px;background:var(--steward-soft);color:var(--steward-sub);font-size:10px;line-height:14px;white-space:normal;overflow-wrap:anywhere}
+.steward-fd-pill .steward-fd-more .steward-fd-btn{height:24px;padding:0 8px}
+.steward-fd-pill .steward-fd-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:0 0 auto;min-height:20px;padding:0 11px;border-top:1px solid var(--steward-line);background:var(--steward-head-bg);color:var(--steward-faint);font-size:11px;line-height:1.2;white-space:nowrap;overflow:hidden}
+.steward-fd-pill .steward-fd-foot > span:first-child{flex:0 0 auto}
+.steward-fd-pill .steward-fd-foot-right{display:flex;align-items:center;justify-content:flex-end;gap:10px;min-width:0;flex:1 1 auto;overflow:hidden}
+.steward-fd-pill .steward-fd-foot-note{min-width:0;overflow:hidden;text-overflow:ellipsis;text-align:right;color:var(--steward-muted)}
+.steward-fd-pill .steward-fd-version{flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;font-variant-numeric:tabular-nums;color:var(--steward-muted)}
+.steward-fd-pill [hidden]{display:none !important}
+
+/* 较窄时始终单行：文件名保留进度底色，状态收为图标徽标，大小/速度合成一行省略。 */
+@container steward-dock (max-width:860px){
+  .steward-fd-pill .steward-fd-cols{display:none}
+  /* 操作列使用固定轨道，避免不同任务按钮数量不同时把状态/大小列推歪。 */
+  .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.65fr) minmax(0,1fr) 124px;grid-template-areas:"status file size actions";column-gap:8px;min-height:28px;padding:2px 10px}
+  .steward-fd-pill .steward-fd-file{grid-area:file;height:20px}
+  .steward-fd-pill .steward-fd-file-name{padding:0 7px;line-height:20px}
+  .steward-fd-pill .steward-fd-status{grid-area:status;justify-self:center;justify-content:center;gap:0;width:20px;height:20px;padding:0;border-radius:6px}
+  .steward-fd-pill .steward-fd-status-label, .steward-fd-pill .steward-fd-status-dot{display:none}
+  .steward-fd-pill .steward-fd-status-icon{display:inline-block}
+  .steward-fd-pill .steward-fd-pct{display:none}
+  .steward-fd-pill .steward-fd-size{grid-area:size;display:block;line-height:20px}
+  .steward-fd-pill .steward-fd-size-wide{display:none}
+  .steward-fd-pill .steward-fd-size-compact{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-text-2);font-size:11px;line-height:20px;font-variant-numeric:tabular-nums}
+  .steward-fd-pill .steward-fd-actions{grid-area:actions;gap:4px}
+  /* 换源收进「更多」，常用下载控制仍保留在行内。 */
+  .steward-fd-pill .steward-fd-actions .steward-fd-act-switch{display:none}
+}
+@container steward-dock (max-width:760px){
+  .steward-fd-pill .steward-fd-head{min-height:20px;padding:0 7px;gap:5px}
+  .steward-fd-pill .steward-fd-head-right{gap:4px}
+  .steward-fd-pill .steward-fd-title{font-size:11px}
+  .steward-fd-pill .steward-fd-summary-meta{display:none}
+  .steward-fd-pill .steward-fd-detail{font-size:11px}
+  .steward-fd-pill .steward-fd-actions{gap:3px}
+  .steward-fd-pill .steward-fd-btn{padding:0 6px}
+  .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.65fr) minmax(0,1fr) 78px}
+  .steward-fd-pill .steward-fd-foot{min-height:20px;padding:0 8px;font-size:11px}
+  .steward-fd-pill .steward-fd-foot-note{display:none}
+  /* 再窄一档：取消也收进「更多」，行内保留暂停/继续 + 更多。 */
+  .steward-fd-pill .steward-fd-actions .steward-fd-act-cancel{display:none}
+}
+@container steward-dock (max-width:680px){
+  .steward-fd-pill .steward-fd-row{padding-left:8px;padding-right:8px;column-gap:6px;grid-template-columns:20px minmax(0,1.65fr) minmax(0,1fr) 74px}
+  .steward-fd-pill .steward-fd-btn{padding:0 5px}
+  .steward-fd-pill .steward-fd-clear{padding:0 4px;gap:2px}
+}
+@container steward-dock (max-width:520px){
+  .steward-fd-pill .steward-fd-clear-label{display:none}
+  .steward-fd-pill .steward-fd-row{padding-left:7px;padding-right:7px;column-gap:5px;grid-template-columns:20px minmax(0,1.65fr) minmax(0,1fr) 70px}
+  .steward-fd-pill .steward-fd-actions{gap:3px}
+  .steward-fd-pill .steward-fd-btn{padding:0 4px}
+  /* 很窄时只在行内保留「更多」入口，所有操作仍可在展开面板使用。 */
+  .steward-fd-pill .steward-fd-actions .steward-fd-act-pause, .steward-fd-pill .steward-fd-actions .steward-fd-act-resume{display:none}
+}
+@media (prefers-reduced-motion:reduce){.steward-fd-pill,.steward-fd-pill *{animation:none!important;transition:none!important}}
+    `
+
+    function isDarkUi() {
+      try {
+        var root = document.documentElement
+        var body = document.body
+        var cls = (root.className || "") + " " + (body.className || "")
+        if (/\bdark\b|theme-dark|dark-theme/i.test(cls)) return true
+        var cs = getComputedStyle(body).backgroundColor || getComputedStyle(root).backgroundColor || ""
+        var m = cs.match(/rgba?\(([^)]+)\)/)
+        if (m) {
+          var p = m[1].split(",").map(function (x) { return parseFloat(x) })
+          var a = p.length > 3 ? p[3] : 1
+          if (a > 0.1) {
+            var lum = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255
+            if (lum < 0.42) return true
+            if (lum > 0.55) return false
+          }
+        }
+        var scheme = getComputedStyle(root).colorScheme || ""
+        if (/dark/.test(scheme)) return true
+        if (/light/.test(scheme)) return false
+        return !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)
+      } catch (e) { return false }
+    }
+    var UPDATE_CHECK_URL = '/dl-steward/update-check'
+    var REPOSITORY_URL = 'https://github.com/mymofo/dsh-dl-steward'
+    function themeSnapshotIsDark(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object') return null
+      var active = snapshot.active
+      if (active && (active.colorScheme === 'dark' || active.colorScheme === 'light')) return active.colorScheme === 'dark'
+      return null
+    }
+    function currentThemeMode(snapshot) {
+      var fromEvent = themeSnapshotIsDark(snapshot)
+      if (fromEvent !== null) return fromEvent ? 'dark' : 'light'
+      try {
+        var ctx = pluginContext
+        var theme = ctx && typeof ctx.get === 'function' ? ctx.get('theme') : (ctx && ctx.theme)
+        if (theme && typeof theme.getTheme === 'function') {
+          var fromService = themeSnapshotIsDark(theme.getTheme())
+          if (fromService !== null) return fromService ? 'dark' : 'light'
+        }
+      } catch (e) { /* older host: fall through to DOM/media-query detection */ }
+      return isDarkUi() ? 'dark' : 'light'
+    }
+    // Subscribe to the host Theme service instead of sampling the palette only
+    // once during render. DOM + media-query observers remain as a fallback for
+    // older hosts or a system color-scheme change that does not emit the event.
+    function useStewardTheme() {
+      var pair = React.useState(function () { return currentThemeMode(null) })
+      var mode = pair[0]
+      var setMode = pair[1]
+      React.useEffect(function () {
+        var alive = true
+        function apply(snapshot) {
+          if (!alive) return
+          var next = currentThemeMode(snapshot)
+          setMode(function (previous) { return previous === next ? previous : next })
+        }
+        var disposers = []
+        try {
+          var ctx = pluginContext
+          if (ctx && typeof ctx.on === 'function') {
+            var off = ctx.on('theme/change', function (snapshot) { apply(snapshot) })
+            if (typeof off === 'function') disposers.push(off)
+            else if (off && typeof off.dispose === 'function') disposers.push(function () { off.dispose() })
+          }
+        } catch (e) { /* fallback observers below */ }
+        var observer = null
+        if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+          observer = new MutationObserver(function () { apply(null) })
+          var options = { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme'] }
+          try { observer.observe(document.documentElement, options); if (document.body) observer.observe(document.body, options) } catch (e) { /* ignore */ }
+        }
+        var media = null
+        var mediaListener = null
+        try {
+          media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null
+          mediaListener = function () { apply(null) }
+          if (media && typeof media.addEventListener === 'function') media.addEventListener('change', mediaListener)
+        } catch (e) { /* ignore */ }
+        apply(null)
+        return function () {
+          alive = false
+          if (observer) observer.disconnect()
+          if (media && mediaListener && typeof media.removeEventListener === 'function') { try { media.removeEventListener('change', mediaListener) } catch (e) { /* ignore */ } }
+          for (var i = 0; i < disposers.length; i++) { try { disposers[i]() } catch (e) { /* ignore */ } }
+        }
+      }, [])
+      return mode === 'dark'
+    }
+    function buildTaskDiagnostics(task) {
+      var d = task.diagnostics || {}
+      var safe = {
+        schema: 'dsh-dl-steward-task-diagnostics/v1',
+        id: task.id, fileName: task.fileName || '', status: task.status || '', received: task.received || 0, size: task.size || null,
+        verified: task.verified === true, origin: task.origin || null,
+        errorCode: task.errorCode || null, error: task.error ? String(task.error).replace(/([?&](?:token|sig|sign|signature|expires|policy|key-pair-id|x-amz-[^=&\s]+)=)[^&\s]*/gi, '$1<redacted>') : null,
+        diagnostics: {
+          stage: d.stage || '', transportMode: d.transportMode || '', sourceIndex: d.sourceIndex || 0,
+          rangeSupported: d.rangeSupported, rangeProbeStatus: d.rangeProbeStatus || 0, routeHost: d.routeHost || '',
+          activeConnections: task.activeConnections || 0, configuredConnections: d.configuredConnections || 0, peakConnections: d.peakConnections || 0,
+          accelerationState: d.accelerationState || '', speedUps: d.speedUps || 0, autoSpeedUpActive: d.autoSpeedUpActive === true,
+          retries: d.retries || 0, stallRecoveries: d.stallRecoveries || 0, hostThrottleWaits: d.hostThrottleWaits || 0,
+          tailHedges: d.tailHedges || 0, tailHedgeWins: d.tailHedgeWins || 0, stabilityDeferred: d.stabilityDeferred || 0,
+          providerIntegrityStatus: d.providerIntegrityStatus || '', providerIntegritySource: d.providerIntegritySource || '',
+          signedUrlRefreshes: d.signedUrlRefreshes || 0, lastSignedUrlRefreshStatus: d.lastSignedUrlRefreshStatus || 0,
+          signedUrlRefreshesRemaining: d.signedUrlRefreshesRemaining == null ? null : d.signedUrlRefreshesRemaining,
+          retryAfterUntil: d.retryAfterUntil || 0, averageSpeedBps: d.averageSpeedBps || 0,
+        },
+      }
+      return JSON.stringify(safe, null, 2)
+    }
+    function filterTasks(tasks, searchText, statusFilter) {
+      var query = String(searchText || '').trim().toLowerCase()
+      return (Array.isArray(tasks) ? tasks : []).filter(function (task) {
+        if (statusFilter === 'active' && ACTIVE_STATUS[task.status] !== true) return false
+        if (statusFilter === 'completed' && task.status !== 'completed') return false
+        if (statusFilter === 'failed' && task.status !== 'failed') return false
+        if (query === '') return true
+        var haystack = [task.fileName || '', task.id || '', STATUS_LABEL[task.status] || task.status || '', task.origin && task.origin.label ? task.origin.label : ''].join(' ').toLowerCase()
+        return haystack.indexOf(query) !== -1
+      })
+    }
+    function TaskRow(props) {
+      var task = props.task
+      var busy = props.busy
+      var morePair = React.useState(false)
+      var moreOpen = morePair[0]
+      var setMore = morePair[1]
+      var pct = taskPct(task)
+      var statusKey = task.status || 'queued'
+      var progressText = (Math.round(pct * 10) / 10) + '%'
+      var statusLabel = STATUS_LABEL[task.status] || task.status
+      var completed = task.status === 'completed'
+      var canPause = task.canPause === true
+      var canResume = task.canResume === true
+      var terminal = TERMINAL_STATUS[task.status] === true
+      var canReroute = !completed
+      var slow = !terminal && task.speed > 0 && task.speed < SLOW_BPS
+      var amount = formatBytes(task.received || 0) + (task.size > 0 ? ' / ' + formatBytes(task.size) : ' / 未知大小')
+      var parts = [amount]
+      var diag = task.diagnostics || {}
+      if (task.origin && task.origin.label) parts.push('来自 ' + task.origin.label)
+      if (task.status === 'downloading') {
+        if (task.speed > 0) parts.push(formatBytes(task.speed) + '/s')
+        if (task.eta > 0) parts.push('剩 ' + formatEta(task.eta))
+      }
+      var liveConnections = Number(task.activeConnections || diag.effectiveConnections || 0)
+      if (task.status === 'downloading' && diag.transportMode === 'multi_connection' && liveConnections > 1) {
+        parts.push(liveConnections + ' 活跃连接')
+        if (diag.autoSpeedUpActive === true) parts.push('自动提速生效')
+        else if (diag.accelerationState === 'testing') parts.push('提速验证中')
+      } else if (task.status === 'downloading' && diag.transportMode === 'single_connection') {
+        parts.push(diag.rangeSupported === false ? '单流 · 源不支持 Range' : '单流')
+      }
+      if (task.speedLimit > 0) parts.push('限速 ' + formatBytes(task.speedLimit) + '/s')
+      if (task.verified === true) {
+        var integrityProof = task.completionProof && task.completionProof.integrity
+        var integrityLabel = integrityProof && integrityProof.algorithm === 'sha512' ? 'SHA-512'
+          : integrityProof && integrityProof.algorithm === 'sha256' ? 'SHA-256' : 'SHA-256'
+        var proofSource = integrityProof && integrityProof.source
+        var proofSourceLabel = proofSource === 'npm_registry_integrity' ? 'npm'
+          : proofSource === 'pypi_project_digest' ? 'PyPI'
+            : proofSource === 'huggingface_lfs_oid' ? 'HuggingFace LFS'
+              : proofSource === 'github_release_digest' ? 'GitHub Release' : ''
+        parts.push(integrityLabel + ' 已验证' + (proofSourceLabel ? ' · ' + proofSourceLabel : ''))
+      }
+      if (slow) parts.push('偏慢')
+      var detailParts = parts.slice(1)
+      if (task.error) detailParts.push(task.error)
+      var detailText = detailParts.join(' · ')
+
+      function stop(event) { if (event && event.stopPropagation) event.stopPropagation() }
+      function actionButton(action, label, opts) {
+        opts = opts || {}
+        var key = action + ':' + task.id
+        var disabled = busy === key || busy === 'clear'
+        return h('button', {
+          key: 'action-' + action,
+          type: 'button',
+          className: 'steward-fd-btn steward-fd-act-' + action + (opts.primary ? ' steward-fd-primary' : '') + (opts.danger ? ' steward-fd-danger' : '') + (opts.warn ? ' steward-fd-warn' : ''),
+          disabled: disabled,
+          title: opts.title || undefined,
+          onClick: function (event) { stop(event); props.onAction(action, task.id) },
+        }, disabled ? '…' : label)
+      }
+      function uiButton(key, label, run, opts) {
+        opts = opts || {}
+        return h('button', {
+          key: key,
+          type: 'button',
+          className: 'steward-fd-btn steward-fd-act-' + key + (opts.primary ? ' steward-fd-primary' : '') + (opts.danger ? ' steward-fd-danger' : '') + (opts.warn ? ' steward-fd-warn' : ''),
+          disabled: opts.disabled === true,
+          title: opts.title || undefined,
+          onClick: function (event) { stop(event); run() },
+        }, label)
+      }
+      var buttons = []
+      if (completed) {
+        if (task.filePath) buttons.push(uiButton('open', '打开', function () { props.onOpen(task, 'file') }, { primary: true, title: '打开已下载的文件' }))
+        buttons.push(uiButton('more', moreOpen ? '收起' : '更多', function () { setMore(!moreOpen) }, { title: '更多操作' }))
+      } else {
+        buttons.push(uiButton('switch', task.status === 'failed' ? '失败 · 换源' : (slow ? '太慢 · 换源' : '换源'), function () { props.onAskAi(task) }, {
+          warn: true,
+          title: task.status === 'failed' ? '这条下载失败了？点一下让 AI 去找可用的替代链接' : (slow ? '这条链接偏慢？点一下让 AI 去找更快的替代链接' : '让 AI 找一个更快的替代源，并直接交给下载管家下载'),
+        }))
+        if (canPause) buttons.push(actionButton('pause', '暂停'))
+        if (canResume) buttons.push(actionButton('resume', '继续', { primary: true }))
+        if (canPause || task.status === 'paused') buttons.push(actionButton('cancel', '取消', { danger: true }))
+        buttons.push(uiButton('more', moreOpen ? '收起' : '更多', function () { setMore(!moreOpen) }, { title: '更多操作' }))
+      }
+
+      var panel = null
+      if (moreOpen) {
+        var panelItems = []
+        if (completed && task.filePath) panelItems.push(uiButton('p-open', '打开文件', function () { props.onOpen(task, 'file') }))
+        if (canPause) panelItems.push(actionButton('pause', '暂停下载'))
+        if (canResume) panelItems.push(actionButton('resume', '继续下载', { primary: true }))
+        if (canPause || task.status === 'paused') panelItems.push(actionButton('cancel', '取消下载', { danger: true }))
+        if (task.folder) panelItems.push(uiButton('p-folder', completed ? '打开所在文件夹' : '打开下载文件夹', function () { props.onOpen(task, completed && task.filePath ? 'reveal' : 'folder') }))
+        if (task.url) panelItems.push(uiButton('p-url', '复制链接', function () { props.onCopy(task.url, '下载链接已复制') }))
+        if (task.fileName) panelItems.push(uiButton('p-name', '复制文件名', function () { props.onCopy(task.fileName, '文件名已复制') }))
+        if (canReroute) panelItems.push(uiButton('p-switch', task.status === 'failed' ? '失败 · 换源' : (slow ? '太慢 · 换源' : '换源'), function () { props.onAskAi(task) }, { warn: true }))
+        panelItems.push(uiButton('p-remove', '移除记录', function () { props.onAction('remove', task.id) }, { danger: true, title: '从任务列表移除这条记录（不删除磁盘文件）' }))
+        var diagItems = []
+        if (diag.transportMode === 'multi_connection') diagItems.push('多连接 · 实测活跃 ' + liveConnections)
+        else if (diag.transportMode === 'single_connection') diagItems.push('单流传输' + (diag.rangeSupported === false ? ' · 源不支持 Range' : ''))
+        if (diag.routeHost) diagItems.push('线路 ' + diag.routeHost)
+        if (diag.rangeProbeStatus) diagItems.push('Range 探测 HTTP ' + diag.rangeProbeStatus)
+        if (diag.accelerationState) diagItems.push('提速状态 ' + ({ testing: '验证中', accepted: '已证实净增益', stopped: '已停止', unconfirmed: '任务结束，未完成验证', disabled: '未启用', observing: '观察中', inactive: '未启用' }[diag.accelerationState] || diag.accelerationState))
+        if (diag.speedUpStoppedReason) diagItems.push('停止原因 ' + ({ range_not_honored_by_source: '源站未按 Range 返回 206', probe_no_positive_net_gain: '未产生净增益', max_connections_reached: '已达连接上限', no_splittable_segment: '暂无可拆分慢分片', speed_limit_enabled: '限速任务不启用', range_unsupported_initially: '源站不支持 Range' }[diag.speedUpStoppedReason] || diag.speedUpStoppedReason))
+        if (diag.retries) diagItems.push('重试 ' + diag.retries + ' 次')
+        if (diag.stallRecoveries) diagItems.push('停滞恢复 ' + diag.stallRecoveries + ' 次')
+        if (diag.hostThrottleWaits) diagItems.push('主机并发等待 ' + diag.hostThrottleWaits + ' 次')
+        if (diag.tailHedges) diagItems.push('尾段对冲 ' + diag.tailHedges + ' 次' + (diag.tailHedgeWins ? '（接管 ' + diag.tailHedgeWins + '）' : ''))
+        if (diag.signedUrlRefreshes) diagItems.push('签名刷新 ' + diag.signedUrlRefreshes + ' 次')
+        if (diag.stabilityDeferred) diagItems.push('稳定性门控暂缓扩容 ' + diag.stabilityDeferred + ' 次')
+        var diagNode = diagItems.length === 0 ? null : h('div', { className: 'steward-fd-diag', role: 'note' }, '传输诊断：' + diagItems.join(' · '))
+        panelItems.push(uiButton('p-diag', '复制脱敏诊断', function () { props.onCopy(buildTaskDiagnostics(task), '脱敏诊断已复制') }, { title: '复制任务状态与传输诊断；不含下载链接、目录或签名' }))
+        var panelHeader = diagNode ? [diagNode] : []
+        panel = h('div', { className: 'steward-fd-more', role: 'group', 'aria-label': '更多操作' }, panelHeader.concat(panelItems))
+      }
+
+      var metaText = parts.join(' · ')
+      if (task.error) metaText += ' · ' + task.error
+      return h('div', { className: 'steward-fd-row-wrap', role: 'rowgroup' },
+        h('div', { className: 'steward-fd-row', role: 'row', title: task.filePath || task.fileName || task.id },
+          h('span', { className: 'steward-fd-status', 'data-status': statusKey, role: 'cell', title: statusLabel, 'aria-label': statusLabel },
+            h('i', { className: 'steward-fd-status-dot', 'aria-hidden': 'true' }),
+            h('span', { className: 'steward-fd-status-icon', 'aria-hidden': 'true' }, STATUS_ICON[statusKey] || '•'),
+            h('span', { className: 'steward-fd-status-label' }, statusLabel)
+          ),
+          h('div', { className: 'steward-fd-file', role: 'cell' },
+            h('span', { className: 'steward-fd-file-fill', 'data-status': statusKey, 'data-partial': pct > 0 && pct < 100 ? 'true' : 'false', 'aria-hidden': 'true', style: { width: pct + '%' } }),
+            h('span', { className: 'steward-fd-file-name' }, task.fileName || task.id)
+          ),
+          h('span', { className: 'steward-fd-pct', role: 'cell' }, progressText),
+          h('span', { className: 'steward-fd-size', role: 'cell', title: metaText },
+            h('span', { className: 'steward-fd-size-wide' },
+              h('span', { className: 'steward-fd-amount' }, amount),
+              detailText === '' ? null : h('span', { className: 'steward-fd-detail', 'data-error': task.error ? 'true' : 'false' }, detailText)
+            ),
+            h('span', { className: 'steward-fd-size-compact' }, amount + (detailText === '' ? '' : ' · ' + detailText))
+          ),
+          h('span', { className: 'steward-fd-actions', role: 'cell' }, buttons)
+        ),
+        panel
+      )
+    }
+
+    function measureComposerCardWidth() {
+      try {
+        var nodes = document.querySelectorAll('[contenteditable="true"], textarea')
+        var bestNode = null
+        var bestScore = Infinity
+        for (var i = 0; i < nodes.length; i++) {
+          var r = nodes[i].getBoundingClientRect()
+          if (!r || r.width < 260 || r.height < 12) continue
+          var score = Math.abs((r.left + r.width / 2) - (window.innerWidth / 2)) + Math.max(0, (window.innerHeight * 0.35) - r.top)
+          if (score < bestScore) { bestScore = score; bestNode = nodes[i] }
+        }
+        if (!bestNode) return 0
+        var el = bestNode
+        var best = 0
+        for (var depth = 0; depth < 12 && el && el !== document.body; depth++) {
+          var rect = el.getBoundingClientRect()
+          if (best > 0 && rect.width > best * 1.28 + 24) break
+          var cs = window.getComputedStyle(el)
+          var bg = cs.backgroundColor || ''
+          var radius = parseFloat(cs.borderTopLeftRadius || '0')
+          if (rect.width > 260 && radius >= 8 && bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') best = rect.width
+          el = el.parentElement
+        }
+        return best
+      } catch (error) { /* ignore */ }
+      return 0
+    }
+    function TaskBar(props) {
+      props = props || {}
+      var dark = useStewardTheme()
+      var hasInputActions = !!(props.inputActions && typeof props.inputActions.setDraft === 'function')
+      var currentDraft = ''
+      if (typeof props.useInput === 'function') {
+        currentDraft = props.useInput(function (state) { return state && typeof state.draft === 'string' ? state.draft : '' })
+      }
+      var feed = useTaskFeed()
+      var tasks = feed.state.tasks
+      var notice = feed.notice
+      var expandPair = React.useState(function () {
+        try { return window.localStorage.getItem(LS_KEY) === '1' } catch (error) { return false }
+      })
+      var expanded = expandPair[0]
+      var setExpanded = expandPair[1]
+      var busyPair = React.useState('')
+      var busy = busyPair[0]
+      var setBusy = busyPair[1]
+      var hintPair = React.useState('')
+      var hint = hintPair[0]
+      var setHint = hintPair[1]
+      var hintTimer = React.useRef(null)
+      var cardWidthPair = React.useState(0)
+      var composerCardWidth = cardWidthPair[0]
+      var setComposerCardWidth = cardWidthPair[1]
+      var searchPair = React.useState('')
+      var searchText = searchPair[0]
+      var setSearchText = searchPair[1]
+      var filterPair = React.useState('all')
+      var statusFilter = filterPair[0]
+      var setStatusFilter = filterPair[1]
+
+      React.useEffect(function () {
+        return function () { if (hintTimer.current) window.clearTimeout(hintTimer.current) }
+      }, [])
+
+      React.useEffect(function () {
+        function measure() {
+          var width = Math.round(measureComposerCardWidth() || 0)
+          setComposerCardWidth(function (prev) { return prev === width ? prev : width })
+        }
+        measure()
+        var timer = window.setInterval(measure, 1200)
+        window.addEventListener('resize', measure)
+        return function () {
+          window.clearInterval(timer)
+          window.removeEventListener('resize', measure)
+        }
+      }, [])
+
+      function noFocus(event) {
+        if (!event || !event.preventDefault) return
+        var tag = event.target && event.target.tagName ? String(event.target.tagName).toUpperCase() : ''
+        // Search boxes inside the dock must keep native focus/selection behavior.
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+        event.preventDefault()
+      }
+
+      function toggle() {
+        var next = !expanded
+        setExpanded(next)
+        try { window.localStorage.setItem(LS_KEY, next ? '1' : '0') } catch (error) { /* ignore */ }
+      }
+
+      function run(action, id) {
+        var key = action + ':' + (id || 'clear')
+        setBusy(key)
+        feed.act(action, id).catch(function () { /* notice is already surfaced by the hook */ }).then(function () { setBusy('') })
+      }
+
+      function showHint(message, ms) {
+        if (hintTimer.current) window.clearTimeout(hintTimer.current)
+        setHint(message)
+        hintTimer.current = window.setTimeout(function () { hintTimer.current = null; setHint('') }, ms || 4000)
+      }
+
+      function openTask(task, what) {
+        var url = OPEN_URL + '?what=' + encodeURIComponent(what || 'folder') + '&id=' + encodeURIComponent(task.id)
+        var controller = typeof AbortController === 'function' ? new AbortController() : null
+        var guard = window.setTimeout(function () { if (controller) { try { controller.abort() } catch (error) { /* ignore */ } } }, REQUEST_TIMEOUT_MS)
+        Promise.resolve()
+          .then(function () { return fetch(url, { method: 'POST', headers: { Accept: 'application/json', 'x-steward-csrf': csrfToken }, cache: 'no-store', signal: controller ? controller.signal : undefined }) })
+          .then(readJsonResponse)
+          .then(function (result) {
+            window.clearTimeout(guard)
+            rememberSecurity(result.res, result.body)
+            if (!result.res.ok || !result.body || result.body.ok !== true) throw apiError(result)
+            showHint(what === 'file' ? '已打开文件' : (what === 'reveal' ? '已在文件夹中定位到文件' : '已打开下载文件夹'))
+            return true
+          }, function (error) {
+            window.clearTimeout(guard)
+            feed.flash(describeError(error))
+          })
+      }
+
+      function copyText(text, successMessage) {
+        var value = String(text == null ? '' : text)
+        if (!value) return
+        function fallback() {
+          try {
+            var area = document.createElement('textarea')
+            area.value = value
+            area.setAttribute('readonly', 'readonly')
+            area.style.position = 'fixed'
+            area.style.opacity = '0'
+            document.body.appendChild(area)
+            area.select()
+            var ok = document.execCommand('copy')
+            document.body.removeChild(area)
+            if (ok) showHint(successMessage || '已复制')
+            else feed.flash('复制失败，请手动复制')
+          } catch (error) { feed.flash('复制失败，请手动复制') }
+        }
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(value).then(function () { showHint(successMessage || '已复制') }, fallback)
+          } else fallback()
+        } catch (error) { fallback() }
+      }
+
+      function askAiForSource(task) {
+        var payload = buildSwitchPayload(task)
+        var prompt = buildSwitchSourceRequest(payload)
+        payload.prompt = prompt
+        function fallback() {
+          if (typeof props.onAskAi === 'function') {
+            Promise.resolve().then(function () { return props.onAskAi(payload) }).then(function (ok) {
+              if (ok === false) copyText(prompt, '换源请求已复制，粘贴到输入框发给 AI')
+              else showHint('已把换源请求交给 AI，请查看输入框')
+            }).catch(function (error) {
+              copyText(prompt, '换源请求已复制，粘贴到输入框发给 AI')
+              feed.flash(describeError(error))
+            })
+          } else copyText(prompt, '换源请求已复制，粘贴到输入框发给 AI')
+        }
+        if (hasInputActions && typeof props.inputActions.submit === 'function') {
+          try {
+            props.inputActions.setDraft(appendDraft(currentDraft, prompt))
+            props.inputActions.submit()
+            showHint('已交给 AI 换源，请查看输入框')
+            return
+          } catch (error) { /* fall through to host/session fallback */ }
+        }
+        fallback()
+      }
+
+      var themeClass = dark ? 'steward-fd-dark' : 'steward-fd-light'
+
+      if (tasks.length === 0) {
+        if (feed.state.loaded !== true || notice === '') return null
+        return h('div', {
+          className: 'steward-fd-pill ' + themeClass,
+          'data-expanded': 'false',
+          'data-notice': 'true',
+          role: 'status', 'aria-live': 'polite',
+          style: Object.assign({
+            backgroundImage: 'linear-gradient(0deg, var(--steward-red-soft), var(--steward-red-soft))',
+          }, composerCardWidth > 0 ? { width: Math.round(composerCardWidth * 0.95) + 'px' } : {}),
+          title: notice,
+        },
+          h('style', null, css),
+          h('div', { className: 'steward-fd-head', style: { cursor: 'default', background: 'transparent' }, onMouseDown: noFocus },
+            h('span', { className: 'steward-fd-warn-badge' }, '!'),
+            h('span', { className: 'steward-fd-notice-text' }, '下载服务不可用 · ' + notice)
+          )
+        )
+      }
+
+      var active = tasks.filter(function (task) { return ACTIVE_STATUS[task.status] === true })
+      var running = active.filter(function (task) { return RUNNING_STATUS[task.status] === true })
+      var finished = tasks.filter(function (task) { return TERMINAL_STATUS[task.status] === true })
+      var filteredTasks = filterTasks(tasks, searchText, statusFilter)
+      var displayedTasks = sortTasksForDisplay(filteredTasks)
+      var segmentTasks = displayedTasks.filter(function (task) { return ACTIVE_STATUS[task.status] === true }).slice(0, SUMMARY_MAX_SEGMENTS)
+      var completed = tasks.filter(function (task) { return task.status === 'completed' }).length
+      var failed = tasks.filter(function (task) { return task.status === 'failed' }).length
+      var activeCount = active.length
+      var liveTasks = active
+      var totalSize = 0
+      var totalReceived = 0
+      var hasUnknown = false
+      var speed = 0
+      liveTasks.forEach(function (task) {
+        totalReceived += task.received || 0
+        if (task.size > 0) totalSize += task.size
+        else hasUnknown = true
+        if (task.status === 'downloading') speed += task.speed || 0
+      })
+      var pct = liveTasks.length === 0 ? 100 : (hasUnknown || totalSize <= 0 ? 0 : clampPct(totalReceived / totalSize * 100))
+      var remaining = totalSize - totalReceived
+      var eta = speed > 0 && !hasUnknown && remaining > 0 ? remaining / speed : null
+      var ringColor = liveTasks.length > 0
+        ? (running.length > 0 ? 'var(--steward-blue)' : 'var(--steward-amber)')
+        : (failed > 0 ? 'var(--steward-red)' : 'var(--steward-green)')
+
+      var titleText = ''
+      if (activeCount === 1) titleText = active[0].fileName || active[0].id || '正在下载'
+      else if (activeCount > 1) titleText = activeCount + ' 个任务进行中'
+      else if (failed > 0 && completed === 0) titleText = failed + ' 个任务失败'
+      else titleText = completed + ' 个任务已完成'
+
+      var metaParts = []
+      if (activeCount > 0) {
+        if (totalSize > 0) metaParts.push(formatBytes(totalReceived) + ' / ' + formatBytes(totalSize))
+        else if (totalReceived > 0) metaParts.push('已下载 ' + formatBytes(totalReceived))
+        if (speed > 0) metaParts.push(formatBytes(speed) + '/s')
+        if (eta !== null) metaParts.push('剩 ' + formatEta(eta))
+      } else {
+        metaParts.push('共 ' + tasks.length + ' 条记录')
+      }
+      var metaText = metaParts.join(' · ')
+      var toggleLabel = '下载管家任务：' + titleText + (activeCount > 0 ? '，进度 ' + Math.round(pct) + '%' : '') + (expanded ? '，点击收起' : '，点击展开')
+      var segmentSummary = segmentTasks.map(function (task) {
+        var taskStatus = task.status || 'queued'
+        return (task.fileName || task.id || '任务') + ' ' + (STATUS_LABEL[taskStatus] || taskStatus) + ' ' + Math.round(taskPct(task)) + '%'
+      }).join('；')
+      // 超过分段上限时直接报出正在进行的文件总数，不再让用户用“5 + 余数”自行换算。
+      var overflowText = activeCount > SUMMARY_MAX_SEGMENTS ? '共 ' + activeCount + ' 个文件' : ''
+      var summaryDetail = segmentSummary + (overflowText === '' ? '' : '；' + overflowText)
+      if (overflowText !== '') toggleLabel += '，' + overflowText
+      var progressNode = segmentTasks.length === 0 ? null : h('span', {
+        className: 'steward-fd-title-progress',
+        role: 'img',
+        'aria-label': '下载进度：' + summaryDetail,
+      },
+        segmentTasks.map(function (task) {
+          var taskStatus = task.status || 'queued'
+          var taskProgress = taskPct(task)
+          return h('span', { key: 'seg-' + task.id + '-' + taskStatus, className: 'steward-fd-segment', 'data-status': taskStatus },
+            taskProgress > 0 ? h('span', { className: 'steward-fd-segment-fill', style: { width: taskProgress + '%' } }) : null,
+            h('span', { className: 'steward-fd-segment-label' }, task.fileName || task.id || '下载任务')
+          )
+        })
+      )
+
+      return h('div', {
+        className: 'steward-fd-pill ' + themeClass,
+        'data-expanded': expanded ? 'true' : 'false',
+        'data-notice': notice !== '' ? 'true' : 'false',
+        style: composerCardWidth > 0 ? { width: Math.round(composerCardWidth * 0.95) + 'px' } : undefined,
+        onMouseDown: noFocus,
+      },
+        h('style', null, css),
+        h('div', {
+          className: 'steward-fd-head',
+          onClick: toggle,
+          onMouseDown: noFocus,
+          onKeyDown: function (event) {
+            if (event.target !== event.currentTarget) return
+            if (event.key === 'Enter' || event.key === ' ') { if (event.preventDefault) event.preventDefault(); toggle() }
+          },
+          role: 'button', tabIndex: 0,
+          'aria-expanded': expanded ? 'true' : 'false',
+          'aria-label': toggleLabel,
+          title: (expanded ? '点击收起' : '点击展开任务中心') + (notice === '' ? '' : ' · ' + notice),
+          },
+          h(Ring, { pct: pct, color: ringColor }),
+          h('span', {
+            className: 'steward-fd-title',
+            'data-progress': progressNode === null ? 'false' : 'true',
+            title: progressNode === null ? titleText : summaryDetail,
+          }, progressNode, progressNode === null ? h('span', { className: 'steward-fd-title-text' }, titleText) : null),
+          h('span', { className: 'steward-fd-head-right' },
+            overflowText === '' ? null : h('span', { className: 'steward-fd-summary-overflow' }, overflowText),
+            h('span', { className: 'steward-fd-summary-meta', title: metaText }, metaText),
+            notice === '' ? null : h('span', { className: 'steward-fd-warn-badge', title: notice, 'aria-label': notice, role: 'status' }, '!'),
+            notice === '' ? null : h('span', { className: 'steward-fd-notice-text', title: notice, role: 'status' }, notice),
+            finished.length > 0
+              ? h('button', {
+                  key: 'clear',
+                  type: 'button', className: 'steward-fd-clear',
+                  title: '清理界面：移除 ' + finished.length + ' 条已结束任务记录（不删除文件）',
+                  'aria-label': '清理界面：清除已结束任务记录',
+                  onClick: function (event) { if (event.stopPropagation) event.stopPropagation(); if (event.preventDefault) event.preventDefault(); run('clear', '') },
+                }, h(TrashIcon), h('span', { className: 'steward-fd-clear-label' }, '清理 ' + finished.length))
+              : null,
+            h('span', { className: 'steward-fd-chevron', 'aria-hidden': 'true' }, h(Chevron))
+          )
+        ),
+        hint === '' ? null : h('div', { className: 'steward-fd-hint', role: 'status', 'aria-live': 'polite' }, hint),
+        expanded
+          ? h('div', { className: 'steward-fd-body' },
+              h('div', { className: 'steward-fd-tools', role: 'search' },
+                h('input', {
+                  type: 'search', className: 'steward-fd-search', value: searchText,
+                  placeholder: '搜索文件、状态或来源…', 'aria-label': '搜索下载任务', autoComplete: 'off',
+                  onChange: function (event) { setSearchText(event.target.value) },
+                }),
+                h('div', { className: 'steward-fd-filters', role: 'group', 'aria-label': '按状态筛选任务' },
+                  [['all', '全部'], ['active', '进行中'], ['completed', '已完成'], ['failed', '失败']].map(function (item) {
+                    return h('button', {
+                      key: 'filter-' + item[0], type: 'button', className: 'steward-fd-filter',
+                      'data-active': statusFilter === item[0] ? 'true' : 'false', 'aria-pressed': statusFilter === item[0] ? 'true' : 'false',
+                      onClick: function (event) { if (event.stopPropagation) event.stopPropagation(); setStatusFilter(item[0]) },
+                    }, item[1])
+                  })
+                )
+              ),
+              h('div', { className: 'steward-fd-table', role: 'table', 'aria-label': '下载任务' },
+                h('div', { className: 'steward-fd-cols', role: 'row' },
+                  h('span', { role: 'columnheader' }, '状态'),
+                  h('span', { role: 'columnheader' }, '文件'),
+                  h('span', { role: 'columnheader', className: 'steward-fd-col-pct' }, '进度'),
+                  h('span', { role: 'columnheader' }, '大小 / 速度'),
+                  h('span', { role: 'columnheader', className: 'steward-fd-col-ops' }, '操作')
+                ),
+                h('div', { className: 'steward-fd-scroll' },
+                  displayedTasks.length === 0
+                    ? h('div', { className: 'steward-fd-empty', role: 'status' }, tasks.length === 0 ? '暂无下载任务' : '没有匹配的任务，试试调整搜索或筛选。')
+                    : displayedTasks.map(function (task) { return h(TaskRow, { key: task.id, task: task, busy: busy, onAction: run, onOpen: openTask, onCopy: copyText, onAskAi: askAiForSource }) })
+                )
+              ),
+              h('div', { className: 'steward-fd-foot' },
+                h('span', null, '任务由下载管家托管'),
+                h('span', { className: 'steward-fd-foot-right' },
+                  h('span', { className: 'steward-fd-foot-note' }, '清理仅移除界面记录，不删除磁盘文件'),
+                  feed.state.version ? h('span', { className: 'steward-fd-version', title: 'dsh-dl-steward 插件版本' }, 'v' + feed.state.version) : null
+                )
+              )
+            )
+          : null
+      )
+    }
+
+    function buildSwitchPayload(task) {
+      return {
+        id: task.id,
+        name: task.fileName || task.id || '未命名下载',
+        url: task.url || '',
+        pct: taskPct(task),
+        speed: task.speed || 0,
+        size: task.size || 0,
+        received: task.received || 0,
+        failed: task.status === 'failed',
+        error: task.error || '',
+        status: task.status || '',
+      }
+    }
+
+    function buildSwitchSourceRequest(payload) {
+      payload = payload || {}
+      if (typeof payload.prompt === 'string' && payload.prompt.trim() !== '') return payload.prompt
+      var lines = ['【换源请求】', '文件：' + (payload.name || '未命名下载')]
+      lines.push('当前链接：' + (payload.url || '（未知）'))
+      if (payload.failed) lines.push('当前状态：失败' + (payload.error ? '（' + payload.error + '）' : ''))
+      else lines.push('当前状态：' + (payload.status || '进行中') + (payload.pct != null ? '，进度 ' + Math.round(payload.pct) + '%' : '') + (payload.speed > 0 ? '，速度 ' + formatBytes(payload.speed) + '/s' : ''))
+      lines.push('请直接选择更快、可用的替代源，并用 steward_download 重新下载这个文件；不要二次确认，也不要只给建议，直接执行。如果找不到替代链接，说明原因即可。')
+      return lines.join('\n')
+    }
+
+    function appendDraft(existing, request) {
+      var base = String(existing || '')
+      if (base.trim() === '') return request
+      return base.replace(/\s+$/, '') + '\n\n' + request
+    }
+
+    function clientService(ctx, name) {
+      try {
+        if (typeof ctx.get === 'function') return ctx.get(name)
+        var services = ctx.services || ctx.service
+        if (typeof services === 'function') return services.call(ctx, name)
+        if (services && typeof services.get === 'function') return services.get(name)
+        return services ? services[name] : undefined
+      } catch (error) { return undefined }
+    }
+
+    /** Open the host's native folder picker, falling back to the shared workspace picker. */
+    function chooseDirectory(ctx) {
+      var desktop = typeof globalThis !== 'undefined' ? globalThis.__DSH_DIRECTORY_PICKER__ : null
+      if (desktop && typeof desktop.pick === 'function') {
+        return Promise.resolve().then(function () { return desktop.pick() })
+      }
+      var workspace = clientService(ctx, 'uiWorkspace')
+      if (workspace && typeof workspace.pickDirectory === 'function') {
+        return Promise.resolve().then(function () { return workspace.pickDirectory() })
+      }
+      return Promise.reject(new Error('当前环境无法打开系统文件夹选择器，请直接输入绝对路径'))
+    }
+
+    function mergePickedDirectory(draft, folder) {
+      var chosen = String(folder == null ? '' : folder).trim()
+      var next = Object.assign({}, draft, { defaultDir: chosen || draft.defaultDir })
+      if (!chosen) return next
+      var key = function (value) { return String(value || '').trim().replace(/[\\/]+$/, '').toLowerCase() }
+      var roots = String(draft.allowedRoots || '').split(/\r?\n/).map(function (line) { return line.trim() }).filter(Boolean)
+      if (!roots.some(function (root) { return key(root) === key(chosen) })) roots.push(chosen)
+      next.allowedRoots = roots.join('\n')
+      return next
+    }
+
+    function notifyAi(ctx, sessionId, payload) {
+      try {
+        var request = buildSwitchSourceRequest(payload || {})
+        var sessions = clientService(ctx, 'sessions')
+        var input = clientService(ctx, 'conversation.input')
+        var scope = sessions && typeof sessions.scope === 'function' ? sessions.scope(sessionId) : undefined
+        var actx = scope && typeof scope.extend === 'function' ? scope.extend({ sessionId: sessionId }) : { sessionId: sessionId }
+        if (!input || typeof input.for !== 'function') return false
+        var target = input.for(actx)
+        var snapshot = target && typeof target.getSnapshot === 'function' ? target.getSnapshot() : null
+        if (!snapshot || snapshot.phase !== 'plain') return false
+        var draft = typeof snapshot.draft === 'string' ? snapshot.draft : ''
+        var computed = typeof target.compute === 'function' ? target.compute(function (state) { return state && typeof state.draft === 'string' ? state.draft : '' }) : draft
+        if (typeof computed === 'string') draft = computed
+        if (typeof target.setDraft !== 'function' || typeof target.submit !== 'function') return false
+        target.setDraft(appendDraft(draft, request))
+        target.submit()
+        return true
+      } catch (error) { return false }
+    }
+
+    var STEWARD_PANEL_ID = 'dl-steward-settings'
+    var STEWARD_DEFAULTS = { maxConcurrent: 3, connections: 8, autoSpeedUp: true, maxRetries: 1, requestTimeoutMs: 30000, speedLimit: 0, hfMirror: 'https://hf-mirror.com', githubMirrors: 'https://gh-proxy.org/\nhttps://gh-proxy.com/\nhttps://cdn.gh-proxy.org/\nhttps://edgeone.gh-proxy.org/\nhttps://hk.gh-proxy.org/', githubAutoSelect: true, disableGhd: true, conflictPolicy: 'keepBoth', preserveLastModified: false, verifySsl: true }
+    var STEWARD_PRESETS = {
+      balanced: { maxConcurrent: '4', connections: '8', maxRetries: '2', speedLimit: '0' },
+      fast: { maxConcurrent: '6', connections: '16', maxRetries: '3', speedLimit: '0' },
+      saver: { maxConcurrent: '2', connections: '2', maxRetries: '1', speedLimit: '2MB/s' },
+    }
+
+    function parseUrlLines(text) {
+      var seen = {}
+      var out = []
+      String(text || '').split(/\r?\n/).forEach(function (line) {
+        var value = line.trim()
+        if (value === '' || seen[value]) return
+        seen[value] = true
+        out.push(value)
+      })
+      return out
+    }
+
+    function requestJson(url, method, payload) {
+      var controller = typeof AbortController === 'function' ? new AbortController() : null
+      var guard = window.setTimeout(function () { if (controller) { try { controller.abort() } catch (error) { /* ignore */ } } }, 15000)
+      var init = { method: method, cache: 'no-store', headers: { Accept: 'application/json', 'x-steward-csrf': csrfToken }, signal: controller ? controller.signal : undefined }
+      if (payload !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(payload) }
+      return Promise.resolve()
+        .then(function () { return fetch(url, init) })
+        .then(readJsonResponse)
+        .then(function (result) {
+          window.clearTimeout(guard)
+          rememberSecurity(result.res, result.body)
+          if (!result.res.ok || !result.body || result.body.ok !== true) throw apiError(result)
+          return result.body
+        }, function (error) {
+          window.clearTimeout(guard)
+          throw error
+        })
+    }
+
+    function requestSettings(method, payload) {
+      return requestJson(SETTINGS_URL, method, payload)
+    }
+
+    function settingsDraft(settings) {
+      var value = settings || {}
+      return {
+        defaultDir: value.defaultDir || '',
+        allowedRoots: Array.isArray(value.allowedRoots) ? value.allowedRoots.join('\n') : '',
+        maxConcurrent: String(value.maxConcurrent == null ? 3 : value.maxConcurrent),
+        connections: String(value.connections == null ? 8 : value.connections),
+        autoSpeedUp: value.autoSpeedUp !== false,
+        maxRetries: String(value.maxRetries == null ? 1 : value.maxRetries),
+        requestTimeoutMs: String(value.requestTimeoutMs == null ? 30000 : value.requestTimeoutMs),
+        speedLimit: String(value.speedLimit == null ? 0 : value.speedLimit),
+        hfMirror: value.hfMirror || '',
+        githubMirrors: value.githubMirrors || '',
+        githubAutoSelect: value.githubAutoSelect !== false,
+        disableGhd: value.disableGhd !== false,
+        conflictPolicy: value.conflictPolicy || 'keepBoth',
+        preserveLastModified: value.preserveLastModified === true,
+        verifySsl: value.verifySsl !== false,
+      }
+    }
+
+    var settingsCss = `.steward-fd-page{--steward-page-bg:#101522;--steward-page-side:#131a29;--steward-page-panel:#171f30;--steward-page-card:#1b2437;--steward-page-footer:#151d2e;--steward-page-footer-shadow:0 -8px 20px rgba(0,0,0,.26);--steward-page-border:#28354c;--steward-page-border-strong:#394a66;--steward-page-text:#eef2fb;--steward-page-sub:#b1bfd6;--steward-page-muted:#8f9db7;--steward-page-accent:#93a0ff;--steward-page-accent-soft:rgba(127,143,255,.16);--steward-page-accent-border:rgba(127,143,255,.42);--steward-page-focus:#93a0ff;--steward-page-focus-ring:rgba(127,143,255,.2);--steward-page-green:#55d6a0;--steward-page-red:#ff8a82;--steward-page-amber:#f0b35a;--steward-page-primary:#4f63e8;--steward-page-primary-hover:#5d70f0;--steward-page-primary-shadow:0 5px 14px rgba(34,52,186,.28);--steward-page-accent-text:#c6ceff;--steward-page-ok-text:#8fe6c2;--steward-page-ok-soft:rgba(85,214,160,.1);--steward-page-ok-border:rgba(85,214,160,.26);--steward-page-err-soft:rgba(255,123,114,.1);--steward-page-err-border:rgba(255,123,114,.28);--steward-page-amber-text:#f0c57d;--steward-page-amber-soft:rgba(240,179,90,.1);--steward-page-amber-border:rgba(240,179,90,.26);--steward-page-shadow:0 1px 2px rgba(0,0,0,.14),0 10px 24px rgba(0,0,0,.12);height:100%;min-height:0;overflow:hidden;box-sizing:border-box;display:flex;background:var(--steward-page-bg);color:var(--steward-page-text);font:13px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+.steward-fd-page.steward-page-light{--steward-page-bg:#f6f8fb;--steward-page-side:#f1f4f8;--steward-page-panel:#ffffff;--steward-page-card:#ffffff;--steward-page-footer:#edf1f8;--steward-page-footer-shadow:0 -7px 18px rgba(31,55,105,.07);--steward-page-border:#e3e8f0;--steward-page-border-strong:#d4dce8;--steward-page-text:#172033;--steward-page-sub:#56647a;--steward-page-muted:#58667c;--steward-page-accent:#2f62e9;--steward-page-accent-soft:#eef3ff;--steward-page-accent-border:#6a8ef1;--steward-page-focus:#2f62e9;--steward-page-focus-ring:rgba(47,98,233,.16);--steward-page-green:#0b7a4b;--steward-page-red:#b42335;--steward-page-amber:#865004;--steward-page-primary:#2f62e9;--steward-page-primary-hover:#1f49c8;--steward-page-primary-shadow:0 5px 14px rgba(47,98,233,.22);--steward-page-accent-text:#1f49c8;--steward-page-ok-text:#116b43;--steward-page-ok-soft:#eaf8f1;--steward-page-ok-border:#cce8da;--steward-page-err-soft:#fff0f1;--steward-page-err-border:#f3c9cd;--steward-page-amber-text:#7a4a08;--steward-page-amber-soft:#fff7e9;--steward-page-amber-border:#f1dab7;--steward-page-shadow:0 1px 2px rgba(23,32,51,.03),0 10px 24px rgba(31,55,105,.045)}
+.steward-fd-page *{box-sizing:border-box}
+.steward-fd-shell{flex:1;min-height:0;width:100%;display:grid;grid-template-columns:204px minmax(0,1fr);background:var(--steward-page-bg)}
+.steward-fd-nav{min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:3px;padding:18px 12px 14px;border-right:1px solid var(--steward-page-border);background:var(--steward-page-side)}
+.steward-fd-brand{display:flex;align-items:center;gap:11px;padding:2px 6px 16px}
+.steward-fd-logo{width:48px;height:48px;border-radius:13px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;background:linear-gradient(150deg,#3975f3,#1d43ba);color:#fff;box-shadow:0 5px 12px rgba(37,79,196,.22)}
+.steward-fd-brand-title{font-size:14px;font-weight:650;line-height:1.25;letter-spacing:.01em}
+.steward-fd-brand-sub{font-size:11px;line-height:1.35;color:var(--steward-page-muted);margin-top:1px}
+.steward-fd-navlabel{padding:8px 10px 6px;color:var(--steward-page-muted);font-size:11px;font-weight:600;letter-spacing:.08em}
+.steward-fd-tab{display:flex;align-items:center;gap:9px;width:100%;min-height:36px;padding:0 10px;border:1px solid transparent;border-radius:9px;background:transparent;color:var(--steward-page-sub);font:inherit;font-size:13px;font-weight:500;text-align:left;cursor:pointer;transition:background .15s ease,color .15s ease}
+.steward-fd-tab:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.12));color:var(--steward-page-text)}
+.steward-fd-tab.is-active{background:var(--steward-page-accent-soft);color:var(--steward-page-accent-text);font-weight:650}
+.steward-fd-engine{display:flex;align-items:center;gap:8px;margin-top:10px;padding:10px 9px;border:1px solid var(--steward-page-border);border-radius:10px;background:var(--steward-page-panel)}
+.steward-fd-engine-title{font-size:12px;line-height:1.4;font-weight:650}
+.steward-fd-dot{width:7px;height:7px;border-radius:50%;background:var(--steward-page-green);box-shadow:0 0 0 3px color-mix(in srgb,var(--steward-page-green) 18%,transparent);flex:0 0 auto}
+.steward-fd-main{min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;background:var(--steward-page-bg)}
+.steward-fd-top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:23px 30px 15px}
+.steward-fd-kicker{font-size:11px;letter-spacing:.1em;font-weight:700;color:var(--steward-page-accent-text);margin-bottom:3px}
+.steward-fd-title{margin:0;font-size:24px;line-height:1.25;font-weight:650;letter-spacing:-.02em}
+.steward-fd-sub{margin:5px 0 0;font-size:13px;color:var(--steward-page-sub)}
+.steward-fd-chip{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 12px;border:1px solid var(--steward-page-ok-border);border-radius:999px;background:var(--steward-page-ok-soft);color:var(--steward-page-ok-text);font-size:12px;font-weight:600;white-space:nowrap;flex:0 0 auto}
+.steward-fd-content{min-height:0;overflow-y:auto;padding:0 30px 14px}
+.steward-fd-content>div{display:flex;flex-direction:column;gap:12px}
+.steward-fd-card{border:1px solid var(--steward-page-border);border-radius:13px;background:var(--steward-page-panel);box-shadow:var(--steward-page-shadow);padding:15px 18px}
+.steward-fd-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:11px}
+.steward-fd-card-title{font-size:14px;font-weight:650;line-height:1.4;letter-spacing:.005em}
+.steward-fd-mini{font-size:11px;line-height:1.45;color:var(--steward-page-muted)}
+.steward-fd-hint{font-size:11px;line-height:1.6;color:var(--steward-page-sub)}
+.steward-fd-quick-row{display:flex;flex-direction:column;align-items:stretch;gap:8px}
+.steward-fd-quick-foot{display:flex;align-items:center;gap:10px;min-width:0}
+.steward-fd-quick-foot>.steward-fd-hint{flex:1;min-width:0}
+.steward-fd-textarea{width:100%;min-height:96px;resize:vertical;border:1px solid var(--steward-page-border-strong);border-radius:8px;background:var(--steward-page-card);color:var(--steward-page-text);padding:10px 11px;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace;outline:none}
+.steward-fd-textarea::placeholder,.steward-fd-input::placeholder{color:var(--steward-page-muted);opacity:.9}
+.steward-fd-textarea:focus,.steward-fd-input:focus{border-color:var(--steward-page-focus);box-shadow:0 0 0 3px var(--steward-page-focus-ring)}
+.steward-fd-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:34px;padding:0 13px;border:1px solid var(--steward-page-border-strong);border-radius:8px;background:var(--steward-page-panel);color:var(--steward-page-text);font:inherit;font-size:12px;font-weight:550;cursor:pointer;white-space:nowrap;transition:background .15s ease,border-color .15s ease}
+.steward-fd-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.1));border-color:var(--steward-page-accent-border)}
+.steward-fd-btn:disabled{opacity:.55;cursor:default}
+.steward-fd-primary{background:var(--steward-page-primary);border-color:var(--steward-page-primary);color:#fff;font-weight:650;box-shadow:var(--steward-page-primary-shadow)}
+.steward-fd-primary:hover:not(:disabled){background:var(--steward-page-primary-hover);border-color:var(--steward-page-primary-hover)}
+.steward-fd-btn-sm{min-height:28px;padding:0 9px;font-size:11px}
+.steward-fd-start{min-width:84px;min-height:34px;padding:0 10px;border-radius:8px;font-size:12px;align-self:flex-start;box-shadow:var(--steward-page-primary-shadow)}
+.steward-fd-linkcount{font-size:11px;line-height:1.45;color:var(--steward-page-accent-text);background:var(--steward-page-accent-soft);border:1px solid var(--steward-page-accent-border);border-radius:999px;padding:2px 8px;white-space:nowrap}
+.steward-fd-msg{margin-top:8px;border-radius:8px;padding:7px 9px;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.steward-fd-err{color:var(--steward-page-err-text,var(--steward-page-red));background:var(--steward-page-err-soft);border:1px solid var(--steward-page-err-border)}
+.steward-fd-ok{color:var(--steward-page-ok-text);background:var(--steward-page-ok-soft);border:1px solid var(--steward-page-ok-border)}
+.steward-fd-presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.steward-fd-preset{position:relative;min-height:60px;text-align:left;border:1px solid var(--steward-page-border);border-radius:10px;background:var(--steward-page-panel);color:var(--steward-page-text);padding:9px 11px;cursor:pointer;font:inherit}
+.steward-fd-preset:hover{border-color:var(--steward-page-accent-border)}
+.steward-fd-preset.is-active{border-color:var(--steward-page-accent-border);background:var(--steward-page-accent-soft)}
+.steward-fd-preset-name{font-size:13px;line-height:1.4;font-weight:650;padding-right:22px}
+.steward-fd-preset-desc{font-size:11px;line-height:1.45;color:var(--steward-page-sub);margin-top:1px}
+.steward-fd-preset-spec{font-size:11px;line-height:1.45;color:var(--steward-page-sub);margin-top:1px}
+.steward-fd-check{position:absolute;right:9px;top:9px;width:16px;height:16px;border-radius:50%;border:1px solid var(--steward-page-border-strong);display:flex;align-items:center;justify-content:center;font-size:11px;line-height:1;color:transparent}
+.steward-fd-preset.is-active .steward-fd-check{background:var(--steward-page-accent);border-color:var(--steward-page-accent);color:#fff}
+.steward-fd-side-card{display:flex;flex-direction:column;gap:7px;margin-top:12px;padding:11px 10px 10px;border:1px solid var(--steward-page-border);border-radius:12px;background:var(--steward-page-panel);box-shadow:var(--steward-page-shadow)}
+.steward-fd-side-card-title{margin-bottom:1px;font-size:11px;line-height:1.4;font-weight:650;letter-spacing:.04em;color:var(--steward-page-muted)}
+.steward-fd-side-card .steward-fd-switch-row{min-height:28px;gap:6px}
+.steward-fd-side-card .steward-fd-switch-title{font-size:12px;font-weight:600;white-space:nowrap}
+.steward-fd-side-card .steward-fd-switch-icon{color:var(--steward-page-accent-text)}
+.steward-fd-nav-foot{margin-top:10px;padding-top:10px;border-top:1px solid var(--steward-page-border);display:flex;flex-direction:column;gap:6px}
+.steward-fd-nav-foot-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 3px}
+.steward-fd-version{font-size:11px;line-height:1.4;color:var(--steward-page-muted);font-variant-numeric:tabular-nums}
+.steward-fd-github{display:inline-flex;align-items:center;gap:4px;color:var(--steward-page-accent-text);font-size:11px;font-weight:600;text-decoration:none;line-height:1.4}
+.steward-fd-github:hover{text-decoration:underline}
+.steward-fd-github:focus-visible,.steward-fd-update-btn:focus-visible{outline:2px solid var(--steward-page-focus);outline-offset:2px}
+.steward-fd-update-btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:30px;padding:0 10px;border:1px solid var(--steward-page-border-strong);border-radius:8px;background:var(--steward-page-panel);color:var(--steward-page-text);font:inherit;font-size:11px;font-weight:600;cursor:pointer;transition:background .15s ease,border-color .15s ease}
+.steward-fd-update-btn:hover:not(:disabled){border-color:var(--steward-page-accent-border);background:var(--steward-page-accent-soft);color:var(--steward-page-accent-text)}
+.steward-fd-update-btn:disabled{opacity:.6;cursor:default}
+.steward-fd-update-msg{font-size:11px;line-height:1.45;color:var(--steward-page-sub);overflow-wrap:anywhere;padding:0 2px}
+.steward-fd-update-msg.is-ok{color:var(--steward-page-ok-text)}
+.steward-fd-update-msg.is-update{color:var(--steward-page-accent-text)}
+.steward-fd-update-msg.is-error{color:var(--steward-page-red)}
+.steward-fd-update-msg a{color:inherit;font-weight:600;text-decoration:underline}
+.steward-fd-grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:11px;padding-top:10px;border-top:1px solid var(--steward-page-border)}
+.steward-fd-grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.steward-fd-grid2>.steward-fd-field+.steward-fd-field{margin-top:0}
+.steward-fd-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.steward-fd-field+.steward-fd-field{margin-top:10px}
+.steward-fd-field-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.steward-fd-field-row{display:grid;grid-template-columns:136px minmax(0,1fr);gap:14px;align-items:start}
+.steward-fd-field-row+.steward-fd-field-row{margin-top:9px}
+.steward-fd-field-row>label{padding-top:7px;font-size:12px;font-weight:600;color:var(--steward-page-text)}
+.steward-fd-field-row>label small{display:block;font-size:11px;font-weight:400;line-height:1.45;color:var(--steward-page-muted);margin-top:1px}
+.steward-fd-label{font-size:12px;font-weight:600;color:var(--steward-page-text)}
+.steward-fd-input{width:100%;min-height:34px;border:1px solid var(--steward-page-border-strong);border-radius:8px;background:var(--steward-page-card);color:var(--steward-page-text);padding:6px 10px;font:13px/1.4 ui-sans-serif,system-ui,-apple-system,"Segoe UI","Microsoft YaHei UI",sans-serif;outline:none}
+.steward-fd-input:disabled,.steward-fd-textarea:disabled{opacity:.55;cursor:not-allowed}
+.steward-fd-roots{resize:vertical;min-height:34px;line-height:1.5;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.steward-fd-path-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:stretch}
+.steward-fd-path-row .steward-fd-input{min-width:0}
+.steward-fd-path-pick{min-height:34px;padding:0 13px}
+.steward-fd-num{min-width:0;display:flex;flex-direction:column}
+.steward-fd-num-label{display:block;font-size:11px;line-height:1.45;font-weight:550;color:var(--steward-page-sub);margin-bottom:5px}
+.steward-fd-num-ctrl{display:flex;align-items:center;height:32px;border:1px solid var(--steward-page-border-strong);border-radius:8px;background:var(--steward-page-card);overflow:hidden}
+.steward-fd-num-ctrl:focus-within{border-color:var(--steward-page-focus);box-shadow:0 0 0 3px var(--steward-page-focus-ring)}
+.steward-fd-num-step{flex:0 0 auto;width:28px;height:30px;border:0;border-radius:6px;background:transparent;color:var(--steward-page-sub);font:600 16px/1 ui-sans-serif,system-ui,sans-serif;display:inline-flex;align-items:center;justify-content:center;padding:0;cursor:pointer;transition:background .15s ease,color .15s ease}
+.steward-fd-num-step:hover:not(:disabled){background:var(--steward-page-accent-soft);color:var(--steward-page-accent-text)}
+.steward-fd-num-step:active:not(:disabled){background:var(--steward-page-accent-border)}
+.steward-fd-num-step:disabled{opacity:.32;cursor:default}
+.steward-fd-num-input{flex:1;width:100%;min-width:0;height:30px;border:0;border-radius:0;background:transparent;color:var(--steward-page-text);padding:0 2px;text-align:center;font:600 12px/1 ui-sans-serif,system-ui,sans-serif;outline:none;font-variant-numeric:tabular-nums;-moz-appearance:textfield}
+.steward-fd-num-input::-webkit-outer-spin-button,.steward-fd-num-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.steward-fd-num-input:focus{border-color:var(--steward-page-focus);box-shadow:0 0 0 3px var(--steward-page-focus-ring)}
+.steward-fd-num-input:disabled{opacity:.55}
+.steward-fd-num-hint{display:block;font-size:11px;line-height:1.45;color:var(--steward-page-muted);margin-top:4px}
+.steward-fd-switch-row{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:30px}
+.steward-fd-switch-copy{display:flex;flex-direction:column;gap:1px;min-width:0}
+.steward-fd-switch-line{display:flex;align-items:center;gap:6px;min-width:0}
+.steward-fd-switch-icon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
+.steward-fd-switch-title{font-size:12px;line-height:1.5;font-weight:600}
+.steward-fd-switch{position:relative;flex:0 0 auto;width:44px;height:26px;padding:0;border:0;border-radius:999px;background:#b8c4d6;cursor:pointer;transition:background .15s ease}
+.steward-page-dark .steward-fd-switch{background:#3c4a62}
+.steward-fd-switch.is-on{background:var(--steward-page-accent)}
+.steward-fd-switch:disabled{opacity:.45;cursor:not-allowed;filter:grayscale(1)}
+.steward-fd-knob{position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(20,36,70,.24);transition:transform .15s ease}
+.steward-fd-switch.is-on .steward-fd-knob{transform:translateX(18px)}
+.steward-fd-advanced{margin-top:11px;padding-top:10px;border-top:1px solid var(--steward-page-border)}
+.steward-fd-advanced>summary{list-style:none;display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600;color:var(--steward-page-sub);user-select:none;min-height:24px}
+.steward-fd-advanced>summary::-webkit-details-marker{display:none}
+.steward-fd-advanced>summary::before{content:"›";display:inline-block;width:12px;font-size:17px;line-height:1;color:var(--steward-page-muted);transition:transform .15s ease}
+.steward-fd-advanced[open]>summary::before{transform:rotate(90deg)}
+.steward-fd-advanced>summary:hover{color:var(--steward-page-text)}
+.steward-fd-advanced-body{display:flex;flex-direction:column;gap:12px;padding-top:11px}
+.steward-fd-advanced-divider{padding-top:10px;border-top:1px solid var(--steward-page-border)}
+.steward-fd-cap-list{display:flex;flex-direction:column}
+.steward-fd-cap{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:8px 0;border-bottom:1px solid var(--steward-page-border)}
+.steward-fd-cap:last-child{border-bottom:0}
+.steward-fd-cap-name{font-size:12px;line-height:1.5;font-weight:600;margin-bottom:1px}
+.steward-fd-badge{flex:0 0 auto;font-size:11px;line-height:1.45;padding:2px 8px;border-radius:999px;background:var(--steward-page-ok-soft);color:var(--steward-page-ok-text);border:1px solid var(--steward-page-ok-border);white-space:nowrap}
+.steward-fd-badge.is-amber{background:var(--steward-page-amber-soft);color:var(--steward-page-amber-text);border-color:var(--steward-page-amber-border)}
+.steward-fd-footer{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:54px;padding:10px 30px;background:var(--steward-page-footer);border-top:1px solid var(--steward-page-border-strong);box-shadow:var(--steward-page-footer-shadow)}
+.steward-fd-footer-msg{min-width:0;font-size:12px;color:var(--steward-page-sub)}
+.steward-fd-footer-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.steward-fd-footer .steward-fd-btn{height:32px;min-height:32px}
+.steward-fd-empty{padding:28px;text-align:center;color:var(--steward-page-sub)}
+.steward-fd-note{font-size:12px;line-height:1.65;color:var(--steward-page-sub);border-left:2px solid var(--steward-page-accent-border);padding-left:10px}
+.steward-fd-page button:focus-visible,.steward-fd-page summary:focus-visible{outline:2px solid var(--steward-page-accent);outline-offset:2px}
+@media(max-width:1120px){.steward-fd-shell{grid-template-columns:178px minmax(0,1fr)}.steward-fd-top{padding:20px 20px 13px}.steward-fd-content{padding:0 20px 12px}.steward-fd-footer{padding:10px 20px}.steward-fd-field-row{grid-template-columns:118px minmax(0,1fr)}.steward-fd-grid4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.steward-fd-page{overflow:auto}.steward-fd-shell{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.steward-fd-nav{overflow:visible;border-right:0;border-bottom:1px solid var(--steward-page-border);padding:12px}.steward-fd-brand{padding-bottom:10px}.steward-fd-engine{display:none}.steward-fd-main{min-height:0}.steward-fd-content{overflow:visible}.steward-fd-top{padding:18px 16px 12px;align-items:flex-start}.steward-fd-content{padding:0 16px 12px}.steward-fd-footer{padding:10px 16px}.steward-fd-presets{grid-template-columns:1fr}.steward-fd-grid4,.steward-fd-grid2{grid-template-columns:1fr}.steward-fd-field-row{grid-template-columns:1fr;gap:5px}.steward-fd-field-row>label{padding-top:0}.steward-fd-quick-row{grid-template-columns:1fr}.steward-fd-start{min-height:40px}.steward-fd-footer{flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){.steward-fd-page,.steward-fd-page *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}`
+
+    function DownloadGlyph(props) {
+      var size = props && props.size ? props.size : 16
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+        h('path', { d: 'M12 3.5v11' }),
+        h('path', { d: 'M7.5 10l4.5 4.5L16.5 10' }),
+        h('path', { d: 'M5 17.5v1.2c0 1 .8 1.8 1.8 1.8h10.4c1 0 1.8-.8 1.8-1.8v-1.2' })
+      )
+    }
+
+    function StewardPanelIcon(props) {
+      var size = props && props.size ? props.size : 16
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true', style: { flex: '0 0 auto', display: 'block' } },
+        h('defs', {},
+          h('mask', { id: 'steward-fd-outline-mask', maskUnits: 'userSpaceOnUse', x: 0, y: 0, width: 24, height: 24 },
+            h('rect', { x: 0, y: 0, width: 24, height: 24, fill: '#fff', stroke: 'none' }),
+            h('rect', { x: 1.3, y: 7.3, width: 17.4, height: 15.4, rx: 4.8, fill: '#000', stroke: 'none' })
+          )
+        ),
+        h('g', { mask: 'url(#steward-fd-outline-mask)' },
+          h('rect', { x: 8.6, y: 2.2, width: 12.4, height: 10.4, rx: 3, fill: 'none', stroke: 'currentColor', strokeWidth: 1.55, opacity: '.55' }),
+          h('rect', { x: 5.5, y: 5.3, width: 13.6, height: 11.2, rx: 3.25, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, opacity: '.8' })
+        ),
+        h('rect', { x: 2.4, y: 8.4, width: 15.2, height: 13.2, rx: 4.1, fill: 'none', stroke: 'currentColor' }),
+        h('path', { d: 'M9.9 12v5.5 M7.2 14.8l2.7 2.9 2.7-2.9', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8 })
+      )
+    }
+
+    function StewardSwitch(props) {
+      return h('div', { className: 'steward-fd-switch-row' },
+        h('div', { className: 'steward-fd-switch-copy' },
+          h('div', { className: 'steward-fd-switch-line' },
+            props.leading ? h('span', { className: 'steward-fd-switch-icon', 'aria-hidden': 'true' }, props.leading) : null,
+            h('div', { className: 'steward-fd-switch-title' }, props.label)
+          ),
+          props.hint ? h('div', { className: 'steward-fd-hint' }, props.hint) : null
+        ),
+        h('button', {
+          type: 'button', role: 'switch', 'aria-checked': props.checked ? 'true' : 'false',
+          'aria-label': props.ariaLabel || props.label, disabled: props.disabled,
+          className: 'steward-fd-switch' + (props.checked ? ' is-on' : ''),
+          onClick: function () { props.onChange(!props.checked) },
+        }, h('span', { className: 'steward-fd-knob' }))
+      )
+    }
+
+    function StewardStepper(props) {
+      var value = props.value == null ? '' : String(props.value)
+      var current = Number(value)
+      var step = props.step || 1
+      var lower = props.min == null ? -Infinity : props.min
+      var upper = props.max == null ? Infinity : props.max
+      function nudge(direction) {
+        if (props.disabled) return
+        var base = Number.isFinite(current) ? current : (Number.isFinite(lower) ? lower : 0)
+        var next = Math.min(upper, Math.max(lower, base + direction * step))
+        props.onChange(String(next))
+      }
+      return h('div', { className: 'steward-fd-num' },
+        h('label', { className: 'steward-fd-num-label', htmlFor: 'steward-setting-' + props.name }, props.label),
+        h('div', { className: 'steward-fd-num-ctrl' },
+          h('button', { type: 'button', className: 'steward-fd-num-step', 'aria-label': '减少' + props.label, disabled: props.disabled || current <= lower, onClick: function () { nudge(-1) } }, '−'),
+          h('input', {
+            id: 'steward-setting-' + props.name, className: 'steward-fd-num-input', type: 'number',
+            value: value, min: props.min, max: props.max, step: step, disabled: props.disabled,
+            inputMode: 'numeric', onChange: function (event) { props.onChange(event.target.value) },
+          }),
+          h('button', { type: 'button', className: 'steward-fd-num-step', 'aria-label': '增加' + props.label, disabled: props.disabled || current >= upper, onClick: function () { nudge(1) } }, '+')
+        ),
+        props.hint ? h('span', { className: 'steward-fd-num-hint' }, props.hint) : null
+      )
+    }
+
+    function StewardNavIcon(props) {
+      var kind = props.kind
+      var common = { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true', style: { flex: '0 0 auto' } }
+      if (kind === 'network') return h('svg', common, h('circle', { cx: 12, cy: 12, r: 8.5 }), h('path', { d: 'M3.5 12h17M12 3.5c2.3 2.4 3.5 5.3 3.5 8.5s-1.2 6.1-3.5 8.5c-2.3-2.4-3.5-5.3-3.5-8.5s1.2-6.1 3.5-8.5z' }))
+      if (kind === 'link') return h('svg', common, h('path', { d: 'M9.5 14.5l5-5' }), h('path', { d: 'M7.3 16.7l-1 1a3.2 3.2 0 0 0 4.5 4.5l2.2-2.2a3.2 3.2 0 0 0 0-4.5' }), h('path', { d: 'M16.7 7.3l1-1a3.2 3.2 0 0 0-4.5-4.5l-2.2 2.2a3.2 3.2 0 0 0 0 4.5' }))
+      return h('svg', common, h('path', { d: 'M4 7h9M17 7h3M4 17h3M11 17h9M4 12h16' }), h('circle', { cx: 15, cy: 7, r: 2 }), h('circle', { cx: 9, cy: 17, r: 2 }), h('circle', { cx: 7, cy: 12, r: 1.8 }))
+    }
+
+    function SettingsPage() {
+      var darkTheme = useStewardTheme()
+      var tabPair = React.useState('general')
+      var tab = tabPair[0]
+      var setTab = tabPair[1]
+      var contentRef = React.useRef(null)
+      React.useEffect(function () { if (contentRef.current) contentRef.current.scrollTop = 0 }, [tab])
+      var settingsPair = React.useState(null)
+      var settings = settingsPair[0]
+      var setSettings = settingsPair[1]
+      var draftPair = React.useState(settingsDraft({}))
+      var draft = draftPair[0]
+      var setDraft = draftPair[1]
+      var loadingPair = React.useState(true)
+      var loading = loadingPair[0]
+      var setLoading = loadingPair[1]
+      var savingPair = React.useState(false)
+      var saving = savingPair[0]
+      var setSaving = savingPair[1]
+      var errorPair = React.useState('')
+      var error = errorPair[0]
+      var setError = errorPair[1]
+      var noticePair = React.useState('')
+      var notice = noticePair[0]
+      var setNotice = noticePair[1]
+      var ghdPair = React.useState({ available: false, installed: null, enabled: null })
+      var ghdInfo = ghdPair[0]
+      var setGhdInfo = ghdPair[1]
+      var pickingPair = React.useState(false)
+      var picking = pickingPair[0]
+      var setPicking = pickingPair[1]
+      var urlsPair = React.useState('')
+      var urlsText = urlsPair[0]
+      var setUrlsText = urlsPair[1]
+      var submittingPair = React.useState(false)
+      var submitting = submittingPair[0]
+      var setSubmitting = submittingPair[1]
+      var linkErrorPair = React.useState('')
+      var linkError = linkErrorPair[0]
+      var setLinkError = linkErrorPair[1]
+      var linkMsgPair = React.useState('')
+      var linkMsg = linkMsgPair[0]
+      var setLinkMsg = linkMsgPair[1]
+      var noticeTimer = React.useRef(null)
+      var versionPair = React.useState('')
+      var pluginVersion = versionPair[0]
+      var setPluginVersion = versionPair[1]
+      var updatePair = React.useState(null)
+      var updateInfo = updatePair[0]
+      var setUpdateInfo = updatePair[1]
+      var checkingPair = React.useState(false)
+      var checkingUpdate = checkingPair[0]
+      var setCheckingUpdate = checkingPair[1]
+
+      function flash(message) {
+        setNotice(message)
+        if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+        noticeTimer.current = window.setTimeout(function () { noticeTimer.current = null; setNotice('') }, 4500)
+      }
+
+      function load() {
+        setLoading(true)
+        setError('')
+        requestSettings('GET').then(function (body) {
+          setGhdInfo(body.ghd || { available: false, installed: null, enabled: null })
+          if (body.plugin && typeof body.plugin.version === 'string') setPluginVersion(body.plugin.version)
+          var next = body.settings || {}
+          setSettings(next)
+          setDraft(settingsDraft(next))
+          return true
+        }).catch(function (err) { setError(describeError(err)) }).then(function () { setLoading(false) })
+      }
+
+      React.useEffect(function () {
+        load()
+        return function () { if (noticeTimer.current) window.clearTimeout(noticeTimer.current) }
+      }, [])
+
+      function setField(key, value) {
+        setDraft(function (prev) { var next = Object.assign({}, prev); next[key] = value; return next })
+      }
+
+      function applyPreset(name) {
+        var preset = STEWARD_PRESETS[name]
+        if (!preset) return
+        setDraft(function (prev) { return Object.assign({}, prev, preset) })
+      }
+
+      function activePreset() {
+        var names = ['balanced', 'fast', 'saver']
+        for (var i = 0; i < names.length; i++) {
+          var p = STEWARD_PRESETS[names[i]]
+          if (String(draft.maxConcurrent) === p.maxConcurrent && String(draft.connections) === p.connections && String(draft.maxRetries) === p.maxRetries && String(draft.speedLimit || '0') === p.speedLimit) return names[i]
+        }
+        return ''
+      }
+
+      function save() {
+        if (saving || loading) return
+        setSaving(true)
+        setError('')
+        setNotice('')
+        var patch = {
+          defaultDir: String(draft.defaultDir || '').trim(),
+          allowedRoots: String(draft.allowedRoots || '').split(/\r?\n/).map(function (line) { return line.trim() }).filter(Boolean),
+          maxConcurrent: Number(draft.maxConcurrent),
+          connections: Number(draft.connections),
+          autoSpeedUp: draft.autoSpeedUp !== false,
+          maxRetries: Number(draft.maxRetries),
+          requestTimeoutMs: Number(draft.requestTimeoutMs),
+          speedLimit: String(draft.speedLimit || '0').trim(),
+          hfMirror: String(draft.hfMirror || '').trim(),
+          githubMirrors: String(draft.githubMirrors || '').trim(),
+          githubAutoSelect: draft.githubAutoSelect !== false,
+          disableGhd: draft.disableGhd === true,
+          conflictPolicy: String(draft.conflictPolicy || 'keepBoth'),
+          preserveLastModified: draft.preserveLastModified === true,
+          verifySsl: draft.verifySsl === true,
+        }
+        // A greyed switch shown only because GHD is absent is not a user
+        // opt-out; do not turn it into an explicit persisted preference.
+        if (ghdInfo && ghdInfo.available === true && ghdInfo.installed === false) delete patch.disableGhd
+        requestSettings('POST', { patch: patch }).then(function (body) {
+          setGhdInfo(body.ghd || { available: false, installed: null, enabled: null })
+          if (body.plugin && typeof body.plugin.version === 'string') setPluginVersion(body.plugin.version)
+          var next = body.settings || {}
+          setSettings(next)
+          setDraft(settingsDraft(next))
+          flash('设置已保存，新任务立即使用最新参数')
+          return true
+        }).catch(function (err) { setError(describeError(err)) }).then(function () { setSaving(false) })
+      }
+
+      function resetDefaults() {
+        var base = settings || {}
+        var ghdMissing = ghdInfo && ghdInfo.available === true && ghdInfo.installed === false
+        setDraft(settingsDraft(Object.assign({}, STEWARD_DEFAULTS, { defaultDir: base.defaultDir || draft.defaultDir, allowedRoots: base.allowedRoots || [], disableGhd: ghdMissing ? false : STEWARD_DEFAULTS.disableGhd })))
+        flash('已恢复默认值，点击保存后生效')
+      }
+
+      function runUpdateCheck() {
+        if (checkingUpdate) return
+        setCheckingUpdate(true)
+        setUpdateInfo(null)
+        requestJson(UPDATE_CHECK_URL, 'GET').then(function (body) {
+          setUpdateInfo(body)
+          return true
+        }).catch(function (err) {
+          setUpdateInfo({ status: 'error', error: describeError(err) })
+        }).then(function () { setCheckingUpdate(false) })
+      }
+
+      function pickDefaultDirectory() {
+        if (disabled || picking) return
+        setPicking(true)
+        setError('')
+        setNotice('')
+        chooseDirectory(pluginContext).then(function (folder) {
+          if (typeof folder === 'string' && folder.trim() !== '') {
+            setDraft(function (prev) { return mergePickedDirectory(prev, folder) })
+            flash('已选择默认下载目录并加入允许保存范围，点击保存后生效')
+          }
+          return true
+        }).catch(function (err) {
+          setError(describeError(err))
+        }).then(function () { setPicking(false) })
+      }
+
+      function submitLinks() {
+        if (submitting || saving || loading) return
+        var urls = parseUrlLines(urlsText)
+        setLinkError('')
+        setLinkMsg('')
+        if (urls.length === 0) { setLinkError('请先粘贴至少一条下载链接'); return }
+        if (urls.length > 32) { setLinkError('一次最多提交 32 条链接'); return }
+        setSubmitting(true)
+      requestJson(TASKS_URL, 'POST', { urls: urls, clientRequestId: 'ui-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) }).then(function (body) {
+          var count = body.created || urls.length
+          setUrlsText('')
+          setLinkMsg('已提交 ' + count + ' 个下载任务，可在会话输入框上方的任务栏查看进度')
+          return true
+        }).catch(function (err) { setLinkError(describeError(err)) }).then(function () { setSubmitting(false) })
+      }
+
+      var disabled = saving || loading
+      var urlCount = parseUrlLines(urlsText).length
+      var preset = activePreset()
+      var tabs = [
+        { id: 'general', label: '常规', kind: 'general' },
+        { id: 'network', label: '网络与镜像', kind: 'network' },
+        { id: 'link', label: '联动与接管', kind: 'link' },
+      ]
+      var tabIntro = {
+        general: { title: '常规', sub: '保存位置、下载速度和运行方式，一页配置完成。' },
+        network: { title: '网络与镜像', sub: '管理镜像线路、自动选线与 HTTPS 证书校验。' },
+        link: { title: '联动与接管', sub: '设置与 GHD 的协作方式，了解下载管家的接管范围与边界。' },
+      }[tab] || { title: '常规', sub: '配置下载管家。' }
+
+      var presetDefs = [
+        { id: 'balanced', name: '均衡', desc: '适合大多数任务，稳且快', spec: '4 并发 · 8 连接 · 不限速' },
+        { id: 'fast', name: '极速', desc: '大文件优先，尽量吃满带宽', spec: '6 并发 · 16 连接 · 不限速' },
+        { id: 'saver', name: '省带宽', desc: '后台下载，不打扰会议和视频', spec: '2 并发 · 2 连接 · 2 MB/s' },
+      ]
+
+      function cardHead(id, title, hint) {
+        return h('div', { className: 'steward-fd-card-head' },
+          h('h2', { className: 'steward-fd-card-title', id: id }, title),
+          hint ? h('span', { className: 'steward-fd-mini' }, hint) : null
+        )
+      }
+
+      function pasteCard() {
+        var pasteDisabled = submitting || saving || loading
+        return h('section', { className: 'steward-fd-card steward-fd-quick', 'aria-labelledby': 'steward-card-quick' },
+          cardHead('steward-card-quick', '手动下载', urlCount > 0 ? '已识别 ' + urlCount + ' 条链接' : '每行一条链接'),
+          h('div', { className: 'steward-fd-quick-row' },
+            h('textarea', {
+              className: 'steward-fd-textarea', rows: 4, spellCheck: false, value: urlsText,
+              disabled: pasteDisabled,
+              placeholder: '粘贴下载链接，每行一条（GitHub / Hugging Face / ModelScope / 直链）',
+              'aria-label': '手动粘贴下载链接', onChange: function (event) { setUrlsText(event.target.value) },
+            }),
+            h('div', { className: 'steward-fd-quick-foot' },
+              h('button', { type: 'button', className: 'steward-fd-btn steward-fd-primary steward-fd-start', disabled: pasteDisabled, onClick: submitLinks },
+                h(DownloadGlyph, { size: 18 }), submitting ? '提交中…' : '开始下载'
+              ),
+              h('div', { className: 'steward-fd-hint' }, '自动识别源站并使用镜像、连接与同名策略；提交后可在任务栏暂停、换源或打开文件。')
+            )
+          ),
+          linkError ? h('div', { className: 'steward-fd-msg steward-fd-err', role: 'alert' }, linkError) : null,
+          linkMsg ? h('div', { className: 'steward-fd-msg steward-fd-ok', role: 'status' }, linkMsg) : null
+        )
+      }
+
+      function generalTab() {
+        return h('div', null,
+          pasteCard(),
+          h('section', { className: 'steward-fd-card', 'aria-labelledby': 'steward-card-save' },
+            cardHead('steward-card-save', '保存位置', '新任务默认使用以下目录'),
+            h('div', { className: 'steward-fd-field-row' },
+              h('label', { htmlFor: 'steward-setting-defaultDir' }, '默认下载目录', h('small', null, '必须是绝对路径')),
+              h('div', { className: 'steward-fd-path-row' },
+                h('input', { id: 'steward-setting-defaultDir', className: 'steward-fd-input', type: 'text', value: draft.defaultDir || '', disabled: disabled, placeholder: 'C:\\Users\\Administrator\\Downloads', onChange: function (event) { setField('defaultDir', event.target.value) } }),
+                h('button', { id: 'steward-setting-pick-defaultDir', type: 'button', className: 'steward-fd-btn steward-fd-path-pick', disabled: disabled || picking, 'aria-label': '选择默认下载文件夹', onClick: pickDefaultDirectory }, picking ? '选择中…' : '选择文件夹')
+              )
+            ),
+            h('div', { className: 'steward-fd-field-row' },
+              h('label', { htmlFor: 'steward-setting-allowedRoots' }, '允许保存的根目录', h('small', null, '每行一个路径')),
+              h('div', null,
+                h('textarea', { id: 'steward-setting-allowedRoots', className: 'steward-fd-input steward-fd-roots', rows: 1, value: draft.allowedRoots || '', disabled: disabled, placeholder: 'C:\\Users\\Administrator\\Downloads', spellCheck: false, onChange: function (event) { setField('allowedRoots', event.target.value) } }),
+                h('div', { className: 'steward-fd-hint', style: { marginTop: 4 } }, '留空时仅使用默认下载目录，超出范围会被拒绝。')
+              )
+            )
+          ),
+          h('section', { className: 'steward-fd-card', 'aria-labelledby': 'steward-card-speed' },
+            cardHead('steward-card-speed', '下载性能', '只影响之后新建的任务'),
+            h('div', { className: 'steward-fd-presets', role: 'group', 'aria-label': '速度预设' },
+              presetDefs.map(function (item) {
+                var on = preset === item.id
+                return h('button', { key: item.id, type: 'button', disabled: disabled, className: 'steward-fd-preset' + (on ? ' is-active' : ''), 'aria-pressed': on ? 'true' : 'false', onClick: function () { applyPreset(item.id) } },
+                  h('span', { className: 'steward-fd-check' }, '✓'),
+                  h('div', { className: 'steward-fd-preset-name' }, item.name),
+                  h('div', { className: 'steward-fd-preset-desc' }, item.desc),
+                  h('div', { className: 'steward-fd-preset-spec' }, item.spec)
+                )
+              })
+            ),
+            
+            h('div', { className: 'steward-fd-grid4' },
+              h(StewardStepper, { name: 'maxConcurrent', label: '同时下载任务', hint: '1–16', value: draft.maxConcurrent, min: 1, max: 16, step: 1, disabled: disabled, onChange: function (v) { setField('maxConcurrent', v) } }),
+              h(StewardStepper, { name: 'connections', label: '单任务连接数', hint: '1–64', value: draft.connections, min: 1, max: 64, step: 1, disabled: disabled, onChange: function (v) { setField('connections', v) } }),
+              h(StewardStepper, { name: 'maxRetries', label: '失败重试次数', hint: '0–10', value: draft.maxRetries, min: 0, max: 10, step: 1, disabled: disabled, onChange: function (v) { setField('maxRetries', v) } }),
+              h(StewardStepper, { name: 'requestTimeoutMs', label: '请求超时（ms）', hint: '3000–300000', value: draft.requestTimeoutMs, min: 3000, max: 300000, step: 2000, disabled: disabled, onChange: function (v) { setField('requestTimeoutMs', v) } })
+            ),
+            h('details', { className: 'steward-fd-advanced' },
+              h('summary', null, '更多选项 · 限速、同名文件与修改时间'),
+              h('div', { className: 'steward-fd-advanced-body' },
+                h('div', { className: 'steward-fd-grid2' },
+                  h('div', { className: 'steward-fd-field' },
+                    h('label', { className: 'steward-fd-label', htmlFor: 'steward-setting-speedLimit' }, '新任务默认限速（0 = 不限速）'),
+                    h('input', { id: 'steward-setting-speedLimit', className: 'steward-fd-input', type: 'text', value: draft.speedLimit || '', disabled: disabled, placeholder: '0 或 2MB/s', onChange: function (event) { setField('speedLimit', event.target.value) } }),
+                    h('div', { className: 'steward-fd-hint' }, '支持 2MB/s、512KB/s，或纯数字（字节/秒）')
+                  ),
+                  h('div', { className: 'steward-fd-field' },
+                    h('label', { className: 'steward-fd-label', htmlFor: 'steward-setting-conflictPolicy' }, '同名文件处理'),
+                    h('select', { id: 'steward-setting-conflictPolicy', className: 'steward-fd-input', value: draft.conflictPolicy || 'keepBoth', disabled: disabled, onChange: function (event) { setField('conflictPolicy', event.target.value) } },
+                      h('option', { value: 'keepBoth' }, '保留两者（自动重命名）'),
+                      h('option', { value: 'overwrite' }, '覆盖已有文件'),
+                      h('option', { value: 'skip' }, '跳过已存在文件')
+                    ),
+                    h('div', { className: 'steward-fd-hint' }, '任务显式指定 conflict 时以任务参数为准')
+                  )
+                ),
+                h('div', { className: 'steward-fd-advanced-divider' },
+                  h(StewardSwitch, { label: '保留服务器修改时间', hint: '完成后用响应头 Last-Modified 设置本地文件修改时间（默认关闭）', checked: draft.preserveLastModified === true, disabled: disabled, onChange: function (v) { setField('preserveLastModified', v) } })
+                )
+              )
+            )
+          )
+        )
+      }
+
+      function networkTab() {
+        return h('div', null,
+          h('div', { className: 'steward-fd-card' },
+            h('div', { className: 'steward-fd-card-head' },
+              h('div', { className: 'steward-fd-card-title' }, 'GitHub Release 备用线路'),
+              h('span', { className: 'steward-fd-badge' }, String(draft.githubMirrors || '').trim() ? (draft.githubAutoSelect !== false ? '自动选线' : '按序回退') : '官方直连')
+            ),
+            h('div', { className: 'steward-fd-field' },
+              h('label', { className: 'steward-fd-label', htmlFor: 'steward-setting-githubMirrors' }, '镜像前缀（每行一个）'),
+              h('textarea', { id: 'steward-setting-githubMirrors', className: 'steward-fd-input', rows: 5, spellCheck: false, value: draft.githubMirrors || '', disabled: disabled, placeholder: 'https://gh-proxy.org/', onChange: function (event) { setField('githubMirrors', event.target.value) }, style: { resize: 'vertical', minHeight: 96, fontFamily: 'ui-monospace,SFMono-Regular,Consolas,monospace', lineHeight: 1.5 } }),
+              h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 } },
+                h('button', { type: 'button', className: 'steward-fd-btn steward-fd-btn-sm', disabled: disabled, onClick: function () { setField('githubMirrors', STEWARD_DEFAULTS.githubMirrors) } }, '恢复默认备用线路'),
+                h('button', { type: 'button', className: 'steward-fd-btn steward-fd-btn-sm', disabled: disabled, onClick: function () { setField('githubMirrors', '') } }, '只用官方直连')
+              )            )
+          ),
+          h('div', { className: 'steward-fd-card' },
+            h('div', { className: 'steward-fd-card-head' },
+              h('div', null,
+                h('div', { className: 'steward-fd-card-title' }, 'HuggingFace 镜像'),
+                h('div', { className: 'steward-fd-hint' }, '命中 HuggingFace owner/repo 路径时，自动改写为所选镜像站；留空或填写 off 表示直连')
+              ),
+              h('span', { className: 'steward-fd-badge' }, draft.hfMirror ? '镜像启用' : '直连模式')
+            ),
+            h('div', { className: 'steward-fd-field' },
+              h('label', { className: 'steward-fd-label', htmlFor: 'steward-setting-hfMirror' }, '镜像地址'),
+              h('input', { id: 'steward-setting-hfMirror', className: 'steward-fd-input', type: 'text', value: draft.hfMirror || '', disabled: disabled, placeholder: 'https://hf-mirror.com', onChange: function (event) { setField('hfMirror', event.target.value) } }),
+              h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 } },
+                h('button', { type: 'button', className: 'steward-fd-btn steward-fd-btn-sm', disabled: disabled, onClick: function () { setField('hfMirror', 'https://hf-mirror.com') } }, '使用 hf-mirror 镜像'),
+                h('button', { type: 'button', className: 'steward-fd-btn steward-fd-btn-sm', disabled: disabled, onClick: function () { setField('hfMirror', '') } }, '直连源站')
+              )            )
+          ),
+          h('div', { className: 'steward-fd-card' },
+            h(StewardSwitch, { label: '校验 HTTPS 证书', hint: '默认开启。仅在自签证书或本地调试代理场景关闭；关闭会降低连接安全性。', checked: draft.verifySsl !== false, disabled: disabled, onChange: function (v) { setField('verifySsl', v) } })
+          ),
+        )
+      }
+
+      function linkTab() {
+        var ghdMissing = ghdInfo && ghdInfo.available === true && ghdInfo.installed === false
+        var ghdInstalled = ghdInfo && ghdInfo.available === true && ghdInfo.installed === true
+        var ghdToggleDisabled = disabled || ghdMissing
+        var ghdToggleHint = ghdMissing
+          ? '未检测到 dsh-ghd-freedownload：此开关固定关闭并置灰，无需停用其他插件。安装 dsh-ghd-freedownload 并重载下载管家后，这里会默认开启。'
+          : ghdInstalled
+            ? '检测到已安装 dsh-ghd-freedownload（当前' + (ghdInfo.enabled ? '已启用' : '已停用') + '）：此开关默认开启，下载管家启动后会自动停用 GHD，避免两套下载器同时接管 DSH。关闭后可与 GHD 共存（重启下载管家或刷新后生效）。'
+            : '暂时无法读取插件列表，无法确认是否安装 dsh-ghd-freedownload；当前保留已有设置。加载完成后会按实际安装状态显示。'
+        var caps = [
+          { name: '命令层强制接管', desc: '拦截常见命令行下载器、脚本下载与链接探测', state: '已启用' },
+          { name: '子进程 preload 守卫', desc: '覆盖常见运行时与脚本子进程的网络调用', state: '已启用' },
+          { name: '插件管理器接管', desc: 'DSH 插件安装/更新时主包与传递依赖优先经过下载管家', state: '已启用' },
+          { name: 'DSH Desktop 文件保存', desc: '远程文件另存为自动走下载管家的下载引擎', state: '已启用' },
+          { name: 'GHD 兼容插件代理', desc: 'DrawAI 等通过 ghdDownload 请求外部工具时进入任务队列并回报进度', state: '已接入' },
+          { name: '宿主 fetch 直链接管', desc: '仅接管外网 GET 直链；API/JSON、上传与回环请求保持原生', state: '已接入' },
+          { name: 'uv 工具链下载', desc: '接管 uv python install / uv tool install / uvx 等入口', state: '已接管' },
+          { name: '主机智能与稳定性门控', desc: '跨任务记忆 Range、连接预算与 429 冷却；样本抖动大时只观察不扩容', state: '已启用' },
+          { name: '尾段再平衡与有界对冲', desc: '空闲连接接管慢分片；投机尾段完整返回并校验通过后才原子接管', state: '已启用' },
+          { name: '来源完整性自动校验', desc: '自动采用 npm / PyPI / GitHub Release / HuggingFace LFS 的强摘要并回执', state: '已启用' },
+          { name: '热重载安全续传', desc: '停用时将运行任务落盘检查点，重载后自动接着下载而不是回到暂停', state: '已启用' },
+        ]
+        return h('div', null,
+          h('div', { className: 'steward-fd-card' },
+            h(StewardSwitch, { label: '启动时自动停用 GHD 下载插件', hint: ghdToggleHint, checked: ghdMissing ? false : draft.disableGhd !== false, disabled: ghdToggleDisabled, onChange: function (v) { setField('disableGhd', v) } })
+          ),
+          h('div', { className: 'steward-fd-card' },
+            h('div', { className: 'steward-fd-card-title', style: { marginBottom: 4 } }, '接管能力'),
+            h('div', { className: 'steward-fd-cap-list' },
+              caps.map(function (cap) {
+                return h('div', { key: cap.name, className: 'steward-fd-cap' },
+                  h('div', null, h('div', { className: 'steward-fd-cap-name' }, cap.name), h('div', { className: 'steward-fd-hint' }, cap.desc)),
+                  h('span', { className: 'steward-fd-badge' }, cap.state)
+                )
+              })
+            )
+          ),
+
+        )
+      }
+
+      var body = null
+      if (loading && settings === null) body = h('div', { className: 'steward-fd-empty' }, '正在读取设置…')
+      else if (error && settings === null) body = h('div', { className: 'steward-fd-empty' }, h('div', { role: 'alert', style: { color: 'var(--steward-page-red)', marginBottom: 10 } }, error), h('button', { type: 'button', className: 'steward-fd-btn', onClick: load }, '重试'))
+      else body = tab === 'network' ? networkTab() : (tab === 'link' ? linkTab() : generalTab())
+
+      var updateMessage = null
+      if (updateInfo) {
+        if (updateInfo.status === 'update-available' && updateInfo.latestVersion) {
+          updateMessage = h('div', { className: 'steward-fd-update-msg is-update', role: 'status' },
+            '发现新版本 v' + updateInfo.latestVersion + ' · ',
+            h('a', { href: updateInfo.releaseUrl || REPOSITORY_URL + '/releases', target: '_blank', rel: 'noopener noreferrer' }, '查看更新')
+          )
+        } else if (updateInfo.status === 'up-to-date') {
+          updateMessage = h('div', { className: 'steward-fd-update-msg is-ok', role: 'status' }, '已是最新版本')
+        } else if (updateInfo.status === 'unpublished') {
+          updateMessage = h('div', { className: 'steward-fd-update-msg', title: updateInfo.message || '', role: 'status' }, '暂未发现已发布版本')
+        } else if (updateInfo.status === 'error') {
+          updateMessage = h('div', { className: 'steward-fd-update-msg is-error', role: 'alert' }, updateInfo.error || '检查更新失败，请稍后重试')
+        }
+      }
+
+      return h('div', { className: 'steward-fd-page ' + (darkTheme ? 'steward-page-dark' : 'steward-page-light'), 'data-steward-settings-page': '1' },
+        h('style', null, settingsCss),
+        h('div', { className: 'steward-fd-shell' },
+          h('aside', { className: 'steward-fd-nav' },
+            h('div', { className: 'steward-fd-brand' },
+              h('div', { className: 'steward-fd-logo' }, h(StewardPanelIcon, { size: 26 })),
+              h('div', null, h('div', { className: 'steward-fd-brand-title' }, '下载管家'), h('div', { className: 'steward-fd-brand-sub' }, 'dsh-dl-steward'))
+            ),
+            h('div', { className: 'steward-fd-navlabel' }, '设置'),
+            tabs.map(function (item) {
+              return h('button', { key: item.id, type: 'button', className: 'steward-fd-tab' + (tab === item.id ? ' is-active' : ''), 'aria-current': tab === item.id ? 'page' : undefined, onClick: function () { setTab(item.id) } },
+                h(StewardNavIcon, { kind: item.kind }), item.label)
+            }),
+            h('div', { className: 'steward-fd-side-card', role: 'group', 'aria-label': '下载策略快捷开关' },
+              h('div', { className: 'steward-fd-side-card-title' }, '下载策略'),
+              h(StewardSwitch, {
+                label: '自动提速',
+                leading: h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }, h('path', { d: 'M13 2.5L4.8 13.4h5.8l-.8 8.1 8.4-11.1h-5.9l.7-7.9z' })),
+                checked: draft.autoSpeedUp !== false, disabled: disabled, onChange: function (v) { setField('autoSpeedUp', v) }
+              }),
+              h(StewardSwitch, {
+                label: '自动选线', ariaLabel: 'GitHub 自动选线',
+                leading: h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, h('path', { d: 'M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12' })),
+                checked: draft.githubAutoSelect !== false, disabled: disabled, onChange: function (v) { setField('githubAutoSelect', v) }
+              })
+            ),
+            h('div', { style: { flex: 1, minHeight: 8 } }),
+            h('div', { className: 'steward-fd-nav-foot', role: 'group', 'aria-label': '版本与更新' },
+              h('div', { className: 'steward-fd-nav-foot-row' },
+                h('span', { className: 'steward-fd-version', title: '当前版本' }, 'v' + (pluginVersion || '0.1.0')),
+                h('a', { className: 'steward-fd-github', href: REPOSITORY_URL, target: '_blank', rel: 'noopener noreferrer', 'aria-label': '在 GitHub 打开 dsh-dl-steward', title: REPOSITORY_URL },
+                  h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, h('path', { d: 'M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12' })),
+                  'GitHub'
+                )
+              ),
+              h('button', { type: 'button', className: 'steward-fd-update-btn', disabled: checkingUpdate, onClick: runUpdateCheck }, checkingUpdate ? '检查更新中…' : '检测更新'),
+              updateMessage
+            )
+          ),
+          h('main', { className: 'steward-fd-main' },
+            h('div', { className: 'steward-fd-top' },
+              h('h1', { className: 'steward-fd-title' }, tabIntro.title),
+              h('div', { className: 'steward-fd-chip' }, h('span', { className: 'steward-fd-dot' }), '本地服务在线')
+            ),
+            h('div', { className: 'steward-fd-content', ref: contentRef }, body),
+            h('div', { className: 'steward-fd-footer' },
+              h('div', { className: 'steward-fd-footer-msg' },
+                error ? h('div', { role: 'alert', style: { color: 'var(--steward-page-red)' } }, error) : (notice ? h('div', { role: 'status', style: { color: 'var(--steward-page-green)' } }, notice) : '更改会在保存后立即应用到新任务')
+              ),
+              h('div', { className: 'steward-fd-footer-actions' },
+                h('button', { type: 'button', className: 'steward-fd-btn', disabled: disabled, onClick: resetDefaults }, '恢复默认'),
+                h('button', { type: 'button', className: 'steward-fd-btn steward-fd-primary', disabled: disabled, onClick: save }, saving ? '保存中…' : '保存设置')
+              )
+            )
+          )
+        )
+      )
+    }
+
+    function mount(ctx, slotName, registration, component) {
+      ctx.effect(function () {
+        var dispose = ctx.slots.inject(slotName, function () { return ctx.slots.register(registration, component) })
+        return function () { if (typeof dispose === 'function') dispose() }
+      })
+    }
+
+    var plugin = {
+      name: 'dsh-dl-steward',
+      inject: ['slots'],
+      apply: function (ctx) {
+        pluginContext = ctx
+        mount(ctx, 'conversation.input.dock', {
+          name: 'conversation.input.dock',
+          id: 'dl-steward-bar',
+          order: 38,
+          inject: function (sessionId) {
+            return {
+              sessionId: sessionId,
+              onAskAi: function (payload) { return notifyAi(ctx, sessionId, payload) },
+            }
+          },
+        }, TaskBar)
+        mount(ctx, 'main', {
+          name: 'main',
+          key: STEWARD_PANEL_ID,
+        }, SettingsPage)
+        mount(ctx, 'sidebar.panellist', {
+          name: 'sidebar.panellist',
+          id: STEWARD_PANEL_ID,
+          order: 15,
+          label: function () { return '下载管家' },
+        }, StewardPanelIcon)
+      },
+    }
+    plugin.__testing = {
+      buildSwitchPayload: buildSwitchPayload,
+      buildSwitchSourceRequest: buildSwitchSourceRequest,
+      appendDraft: appendDraft,
+      notifyAi: notifyAi,
+      parseUrlLines: parseUrlLines,
+      settingsDraft: settingsDraft,
+      chooseDirectory: chooseDirectory,
+      mergePickedDirectory: mergePickedDirectory,
+      sortTasksForDisplay: sortTasksForDisplay,
+      buildTaskDiagnostics: buildTaskDiagnostics,
+      filterTasks: filterTasks,
+    }
+    return plugin
+  },
+})

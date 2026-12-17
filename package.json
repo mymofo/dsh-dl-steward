@@ -1,0 +1,67 @@
+{
+  "name": "dsh-dl-steward",
+  "version": "0.1.0",
+  "private": false,
+  "icon": "./assets/icon.svg",
+  "description": "下载管家（dsh-dl-steward）— DSH 强制下载接管插件（下载引擎 + 冲突联动 + 插件管理器 tarball 接管 + 任务中心 + 设置面板）",
+  "license": "MIT",
+  "author": "mymofo",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "benchmark": "node benchmarks/download-benchmark.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./sdk": "./lib/sdk.js",
+    "./client": "./client.js",
+    "./icon": "./assets/icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "assets",
+    "docs/screenshots",
+    "client.js",
+    "index.js",
+    "lib",
+    "cordis.patch.yml",
+    "open.ps1",
+    "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-dl-steward",
+    "download",
+    "downloader",
+    "download-manager"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.3.0-rc.1 <0.4.0"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mymofo/dsh-dl-steward.git"
+  },
+  "homepage": "https://github.com/mymofo/dsh-dl-steward#readme",
+  "bugs": {
+    "url": "https://github.com/mymofo/dsh-dl-steward/issues"
+  }
+}

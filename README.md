@@ -1,0 +1,98 @@
+# dsh-dl-steward · 下载管家
+
+**[简体中文](README.md) · [English](README.en.md)**
+
+![npm 版本：v0.1.0](https://img.shields.io/badge/npm-v0.1.0-blue?style=plastic) ![npm 月下载量：0/month](https://img.shields.io/badge/downloads-0%2Fmonth-brightgreen?style=plastic) ![GitHub stars：0](https://img.shields.io/badge/stars-0-blue?style=plastic) ![License：MIT](https://img.shields.io/badge/license-MIT-brightgreen?style=plastic)
+
+![下载管家图标：紫蓝渐变底上三张向右上方规则叠放的任务卡，前景冰白卡带下载箭头](assets/icon-180.png)
+
+**给 DSH Agent 的下载控制面：一个入口提交，统一管理来源、速度、校验与交付。**
+
+`dsh-dl-steward`（下载管家）是面向 DeepSeek Harness 的 HTTP(S) 下载接管插件。它让 AI 把下载链接交给 `steward_download`，把后台传输、断点续传、完整性校验和进度控制收拢到同一处，并在对话旁实时展示。
+
+适用：DSH `0.3.x` · Node.js ≥ 20 · 版本 `0.1.0` · MIT
+
+> 发布状态：当前为 GitHub 源码发布；npm 发布尚未执行，顶部 npm 徽章为发布前预览样式。
+
+## 界面一览
+
+| 对话内任务条 | 常规设置 |
+| --- | --- |
+| ![任务条与下载胶囊](docs/screenshots/task-strip.png) | ![常规设置](docs/screenshots/settings-general.png) |
+| **网络与镜像** | **联动与接管** |
+| ![网络与镜像设置](docs/screenshots/settings-network.png) | ![联动与接管设置](docs/screenshots/settings-linkage.png) |
+
+任务条支持按文件/状态/来源搜索、状态筛选、暂停/继续/取消/移除、打开文件或目录，以及一键复制脱敏诊断。设置页提供紧凑单页布局，并在深浅外观切换时实时跟随。
+
+## 核心能力
+
+- **Agent 原生**：提供 `steward_download` / `steward_tasks`，带来源追踪、机器可读错误码、取消与幂等键；`guard` 与子进程 preload 负责拦截常见绕过。
+- **可控的多连接引擎**：默认 8 个初始连接、最高 64；支持自动提速、主机画像与 429 冷却、慢尾再平衡、尾段有界对冲与热重载安全续传。服务器不支持 Range 时回退单流并明确说明原因。
+- **来源与完整性**：支持调用方 SHA-256、备用直链故障转移、带强校验的跨源并行分片；可自动采用 GitHub Release `digest`、npm `integrity`（优先 SHA-512）、PyPI `sha256`、HuggingFace LFS OID 并写入完成回执。
+- **签名与镜像**：HuggingFace `/resolve/` 签名 CDN 过期（401/403/410）时保留 Range 现状重新解析；支持 HuggingFace 镜像、GitHub Release/Raw 备用线路与有界测速选线。
+- **更广的接管面**：DSH 插件管理器 tarball / registry 依赖、桌面保存、GHD 兼容 broker（如 DrawAI `ghdDownload`）、宿主全局 `fetch` 外网直链 GET、uv 工具链下载。
+- **可观测与治理**：任务中心 2.0、脱敏诊断包、孤儿 `.steward.part` 扫描与按闲置时间清理；公开 `stewardDownloadSdk` 服务供其它插件接入。
+
+## 安装与使用
+
+当前推荐从 GitHub 获取源码后在本地挂载（[安装前预览](https://github.com/mymofo/dsh-dl-steward)）：
+
+```powershell
+git clone https://github.com/mymofo/dsh-dl-steward.git
+dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward
+```
+
+首次加载或升级包含 `client.js` 的版本后，如任务条未出现，请重启一次 DSH。
+
+在对话中直接给出下载链接即可；也可显式指定保存目录、校验值或限速：
+
+```json
+{
+  "urls": ["https://example.com/model.safetensors"],
+  "sha256": "可选的 64 位 SHA-256 十六进制摘要",
+  "connections": 8
+}
+```
+
+| 工具 | 说明 |
+| --- | --- |
+| `steward_download` | 一次提交 1–32 个 URL；可选 `folder`、`name`、`headers`、`conflict`、`connections`、`autoSpeedUp`、`speedLimit`、`sha256`、`alternateUrls`、`parallelSources`、`clientRequestId`、`wait` / `timeoutMs` |
+| `steward_tasks` | `list` / `get` / `wait` / `pause` / `resume` / `cancel` / `remove` / `diagnostics` / `orphans` / `cleanup_orphans` |
+
+其它插件可通过 `ctx.stewardDownloadSdk.bind('my-plugin')` 或 `import { createStewardSdk } from 'dsh-dl-steward/sdk'` 复用同一引擎、校验与任务中心。
+
+## 安全与边界
+
+- 目标仅限公网 HTTP(S)；拒绝私网/回环等受限目标与危险重定向。保存目录必须位于授权根目录内，写接口校验同源/CSRF，并使用跨进程状态锁。
+- 接管的是常见下载入口，**不宣称接管任意插件代码**：直接 `import node:http(s)`、提前缓存的 `fetch`、自带原生下载器或绕过 DSH 子进程服务直接 `import node:child_process` 的插件可能绕过；进程内策略不能替代系统级网络沙箱。
+- 当前专注普通 HTTP(S) 文件下载，不是 BT、HLS 流媒体嗅探或录制器。
+
+## 开发、测试与发布边界
+
+本项目把**线上运行所需文件**与**本地开发/验收产物**明确分开：
+
+| 范围 | 内容与约定 |
+| --- | --- |
+| 插件运行包（由 `package.json#files` 白名单控制） | `index.js`、`client.js`、`lib/`、`assets/` 图标、`docs/screenshots/` 文档截图、`cordis.patch.yml`、`open.ps1`、双语 README、CHANGELOG、LICENSE |
+| GitHub 仓库源码 | 上述运行文件与文档，加上 `tests/`、`benchmarks/download-benchmark.mjs`、设计规范与 `.gitignore` |
+| 仅本地保留，不上传 | 本机验收日志与截图（`docs/acceptance-*`）、开发报告（`docs/*-report.md`）、`design/` 草稿与预览、`benchmarks/results/` 生成结果、`.local/`、`.previews/`、运行期 `node_modules/` |
+
+```powershell
+# 语法检查与离线回归（回环地址本地服务，不访问线上生产环境）
+node --check index.js
+node --check client.js
+npm test
+
+# 可选：本机基准；结果写到被忽略的 benchmarks/results/latest.json
+node benchmarks/download-benchmark.mjs --runs=3 --size-mb=8
+```
+
+自动化测试与基准只反映本地验证结果；真实公网速度会随线路、时段和源站变化，不等同于线上 SLA。开发或排障时也不要在本地 profile 中直接修改已发布包源码，应使用 `link:` 挂载开发目录。
+
+## 文档
+
+- [English README](README.en.md)
+- [完整更新日志](CHANGELOG.md)
+- [MIT License](LICENSE)
+
+**下载管家，把每一次下载变成可检查、可控制、可交付的任务。**
