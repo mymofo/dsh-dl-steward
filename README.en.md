@@ -12,7 +12,7 @@
 
 Requirements: DSH `0.3.x` · Node.js ≥ 20 · Version `0.1.0` · MIT
 
-> Release status: source is published on GitHub. The npm package has not been published yet; the npm badges above show the planned first-release style.
+> Release status: the GitHub source, [v0.1.0 Release](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.1.0), and npm package `dsh-dl-steward@0.1.0` are published. Marketplace inclusion is reviewed by [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin).
 
 ## Screenshots
 
@@ -35,7 +35,13 @@ The task strip offers search by file/status/origin, status filters, pause/resume
 
 ## Install and use
 
-Until the npm package is released, install from the GitHub source in a local profile:
+Install from npm (pin `@0.1.0` if pnpm has not yet resolved this fresh release):
+
+```powershell
+dsh plugin --profile desktop add dsh-dl-steward@0.1.0
+```
+
+You can also clone the GitHub source and link it into a local profile:
 
 ```powershell
 git clone https://github.com/mymofo/dsh-dl-steward.git

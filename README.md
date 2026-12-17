@@ -12,7 +12,7 @@
 
 适用：DSH `0.3.x` · Node.js ≥ 20 · 版本 `0.1.0` · MIT
 
-> 发布状态：当前为 GitHub 源码发布；npm 发布尚未执行，顶部 npm 徽章为发布前预览样式。
+> 发布状态：GitHub 源码、[v0.1.0 Release](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.1.0) 与 npm 包 `dsh-dl-steward@0.1.0` 均已发布；插件市场收录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 审核。
 
 ## 界面一览
 
@@ -35,7 +35,13 @@
 
 ## 安装与使用
 
-当前推荐从 GitHub 获取源码后在本地挂载（[安装前预览](https://github.com/mymofo/dsh-dl-steward)）：
+通过 npm 安装（首次发布后如 pnpm 尚未解析最新版本，请显式指定 `@0.1.0`）：
+
+```powershell
+dsh plugin --profile desktop add dsh-dl-steward@0.1.0
+```
+
+也可以从 GitHub 获取源码后在本地挂载：
 
 ```powershell
 git clone https://github.com/mymofo/dsh-dl-steward.git
