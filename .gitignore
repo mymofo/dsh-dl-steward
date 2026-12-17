@@ -1,0 +1,10 @@
+node_modules/
+.p0/
+.local/
+.previews/
+.DS_Store
+*.log
+benchmarks/results/
+design/
+docs/acceptance-*/
+docs/*-report.md
