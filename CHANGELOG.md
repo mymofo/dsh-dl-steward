@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 — 2026-12-18
 
 ### Fixed
 - **「检测更新」在 GitHub API 不可达时误报网络错误**：更新检查改为优先读取可达的 npm 官方 registry `latest` 版本（一个固定来源、只读 GET）；当 npm 未收录或暂时不可用时再回退到固定仓库的 GitHub Releases/Tag API。遇到 TLS、DNS 或代理导致 `api.github.com` 不可达时，不再阻断更新检查；全部来源失败才显示「无法连接 GitHub 或 npm 检查更新」。新增 npm 正常/回退 GitHub 两条回归用例。

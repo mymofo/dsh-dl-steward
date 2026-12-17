@@ -2,7 +2,7 @@
 
 **[简体中文](README.md) · [English](README.en.md)**
 
-![npm 版本：v0.1.0](https://img.shields.io/badge/npm-v0.1.0-blue?style=plastic) ![npm 月下载量：0/month](https://img.shields.io/badge/downloads-0%2Fmonth-brightgreen?style=plastic) ![GitHub stars：0](https://img.shields.io/badge/stars-0-blue?style=plastic) ![License：MIT](https://img.shields.io/badge/license-MIT-brightgreen?style=plastic)
+![npm 版本：v0.1.1](https://img.shields.io/badge/npm-v0.1.1-blue?style=plastic) ![npm 月下载量：0/month](https://img.shields.io/badge/downloads-0%2Fmonth-brightgreen?style=plastic) ![GitHub stars：0](https://img.shields.io/badge/stars-0-blue?style=plastic) ![License：MIT](https://img.shields.io/badge/license-MIT-brightgreen?style=plastic)
 
 ![下载管家图标：紫蓝渐变底上三张向右上方规则叠放的任务卡，前景冰白卡带下载箭头](assets/icon-180.png)
 
@@ -10,9 +10,9 @@
 
 `dsh-dl-steward`（下载管家）是面向 DeepSeek Harness 的 HTTP(S) 下载接管插件。它让 AI 把下载链接交给 `steward_download`，把后台传输、断点续传、完整性校验和进度控制收拢到同一处，并在对话旁实时展示。
 
-适用：DSH `0.3.x` · Node.js ≥ 20 · 版本 `0.1.0` · MIT
+适用：DSH `0.3.x` · Node.js ≥ 20 · 版本 `0.1.1` · MIT
 
-> 发布状态：GitHub 源码、[v0.1.0 Release](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.1.0) 与 npm 包 `dsh-dl-steward@0.1.0` 均已发布；插件市场收录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 审核。
+> 发布状态：GitHub 源码、[v0.1.1 Release](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.1.1) 与 npm 包 `dsh-dl-steward@0.1.1` 均已发布；插件市场收录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 审核。
 
 ## 界面一览
 
@@ -35,10 +35,10 @@
 
 ## 安装与使用
 
-通过 npm 安装（首次发布后如 pnpm 尚未解析最新版本，请显式指定 `@0.1.0`）：
+通过 npm 安装（显式指定 `@0.1.1`，确保拿到更新检查容错修复）：
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.1.0
+dsh plugin --profile desktop add dsh-dl-steward@0.1.1
 ```
 
 也可以从 GitHub 获取源码后在本地挂载：

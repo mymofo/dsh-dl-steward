@@ -113,7 +113,7 @@ test('host exposes fixed-origin update route and client fills footer version, Gi
   assert.match(client, /var pluginVersion = versionPair\[0\]/)
   assert.match(client, /setPluginVersion\(body\.plugin\.version\)/)
   assert.match(client, /className: 'steward-fd-nav-foot'/)
-  assert.match(client, /'v' \+ \(pluginVersion \|\| '0\.1\.0'\)/)
+  assert.match(client, /'v' \+ \(pluginVersion \|\| '0\.1\.1'\)/)
   assert.match(client, /'检测更新'/)
   assert.match(client, /'检查更新中…'/)
   assert.match(client, /requestJson\(UPDATE_CHECK_URL, 'GET'\)/)

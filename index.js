@@ -32,7 +32,7 @@ export const name = 'dl-steward'
 export const inject = ['tools', 'systemPrompt', 'webServer']
 
 const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url))
-let PACKAGE_VERSION = '0.1.0'
+let PACKAGE_VERSION = '0.1.1'
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8'))
   if (typeof pkg.version === 'string' && pkg.version !== '') PACKAGE_VERSION = pkg.version
