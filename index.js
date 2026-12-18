@@ -36,7 +36,7 @@ export const name = 'dl-steward'
 export const inject = ['tools', 'systemPrompt', 'webServer']
 
 const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url))
-let PACKAGE_VERSION = '0.2.0'
+let PACKAGE_VERSION = '0.3.0'
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8'))
   if (typeof pkg.version === 'string' && pkg.version !== '') PACKAGE_VERSION = pkg.version
@@ -255,7 +255,7 @@ export function createTasksTool(manager, toolOptions = {}) {
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['summary', 'list', 'get', 'wait', 'pause', 'resume', 'cancel', 'remove', 'diagnostics', 'doctor', 'probe', 'audit', 'orphans', 'cleanup_orphans'] },
+        action: { type: 'string', enum: ['summary', 'list', 'get', 'wait', 'pause', 'resume', 'cancel', 'remove', 'diagnostics', 'doctor', 'probe', 'audit', 'events', 'orphans', 'cleanup_orphans', 'orphan_policy'] },
         taskId: { type: 'string', description: '任务 ID（get/pause/resume/cancel/remove 必填；wait 可选）。' },
         timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'wait 时最长等待毫秒数（默认 60000）。' },
         deleteFile: { type: 'boolean', description: 'remove 时是否同时删除已下载文件（默认 false）。' },
@@ -264,6 +264,10 @@ export function createTasksTool(manager, toolOptions = {}) {
         probeBytes: { type: 'integer', minimum: 4096, maximum: 1048576, description: 'probe 每条线路最多读取的前缀字节（默认 131072，最大 1 MiB）。' },
         limit: { type: 'integer', minimum: 1, maximum: 200, description: 'audit 时返回的最近事件数量（默认 30，最大 200）。' },
         type: { type: 'string', description: 'audit 时仅返回指定事件类型，例如 task.state / task.observed / diagnostic.doctor / network.probe。' },
+        retentionDays: { type: 'number', minimum: 0, maximum: 3650, description: 'orphan_policy 的保留天数（默认 7 天）。' },
+        maxBytes: { type: 'integer', minimum: 0, description: 'orphan_policy 本次最多计划清理的字节数。' },
+        dryRun: { type: 'boolean', description: 'orphan_policy 默认只生成计划；传 false 且 confirm:true 才真正删除。' },
+        confirm: { type: 'boolean', description: '执行孤儿分片清理时需明确传 true。' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -341,6 +345,8 @@ export function createTasksTool(manager, toolOptions = {}) {
         }
         if (action === 'orphans') return { ok: true, orphans: manager.listOrphans() }
         if (action === 'cleanup_orphans') return { ok: true, cleanup: manager.cleanupOrphans({ minAgeMs: args.minAgeMs }) }
+        if (action === 'events') return { ok: true, events: manager.events ? manager.events.history({ limit: args.limit || 50, type: args.type }) : [] }
+        if (action === 'orphan_policy') return { ok: true, policy: manager.orphanPolicy({ retentionDays: args.retentionDays, maxBytes: args.maxBytes, dryRun: args.dryRun, confirm: args.confirm }) }
         const needId = action === 'get' || action === 'pause' || action === 'resume' || action === 'cancel' || action === 'remove'
         if (needId && id === '') return { ok: false, error: action + ' 需要 taskId' }
         if (action === 'list') return { ok: true, tasks: manager.list() }
