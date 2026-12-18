@@ -2,7 +2,7 @@
 
 **[简体中文](README.md) · [English](README.en.md)**
 
-![npm 版本：v0.1.1](https://img.shields.io/badge/npm-v0.1.1-blue?style=plastic) ![npm 月下载量：0/month](https://img.shields.io/badge/downloads-0%2Fmonth-brightgreen?style=plastic) ![GitHub stars：0](https://img.shields.io/badge/stars-0-blue?style=plastic) ![License：MIT](https://img.shields.io/badge/license-MIT-brightgreen?style=plastic)
+![npm 版本：v0.2.0](https://img.shields.io/badge/npm-v0.2.0-blue?style=plastic) ![npm 月下载量：0/month](https://img.shields.io/badge/downloads-0%2Fmonth-brightgreen?style=plastic) ![GitHub stars：0](https://img.shields.io/badge/stars-0-blue?style=plastic) ![License：MIT](https://img.shields.io/badge/license-MIT-brightgreen?style=plastic)
 
 ![下载管家图标：紫蓝渐变底上三张向右上方规则叠放的任务卡，前景冰白卡带下载箭头](assets/icon-180.png)
 
@@ -10,9 +10,9 @@
 
 `dsh-dl-steward`（下载管家）是面向 DeepSeek Harness 的 HTTP(S) 下载接管插件。它让 AI 把下载链接交给 `steward_download`，把后台传输、断点续传、完整性校验和进度控制收拢到同一处，并在对话旁实时展示。
 
-适用：DSH `0.3.x` · Node.js ≥ 20 · 版本 `0.1.1` · MIT
+适用：DSH `0.3.x` · Node.js ≥ 20 · 版本 `0.2.0` · MIT
 
-> 发布状态：GitHub 源码、[v0.1.1 Release](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.1.1) 与 npm 包 `dsh-dl-steward@0.1.1` 均已发布；插件市场收录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 审核。
+> 发布状态：GitHub 源码、v0.1.x 与 v0.2.0 Release、npm 包 `dsh-dl-steward@0.2.0` 均已发布；插件市场收录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 审核。
 
 ## 界面一览
 
@@ -32,13 +32,14 @@
 - **签名与镜像**：HuggingFace `/resolve/` 签名 CDN 过期（401/403/410）时保留 Range 现状重新解析；支持 HuggingFace 镜像、GitHub Release/Raw 备用线路与有界测速选线。
 - **更广的接管面**：DSH 插件管理器 tarball / registry 依赖、桌面保存、GHD 兼容 broker（如 DrawAI `ghdDownload`）、宿主全局 `fetch` 外网直链 GET、uv 工具链下载。
 - **可观测与治理**：任务中心 2.0、脱敏诊断包、孤儿 `.steward.part` 扫描与按闲置时间清理；公开 `stewardDownloadSdk` 服务供其它插件接入。
+- **Agent 原生控制面（0.2.0）**：后台任务完成/失败/需换源时一次性唤醒发起 Agent；一行全局摘要；`get` 提供可解释提速回执；`doctor` 环境体检与 `probe` 有界线路探测；append-only 本地审计账本记录状态迁移与完整性结果且不保存 URL/请求头。
 
 ## 安装与使用
 
-通过 npm 安装（显式指定 `@0.1.1`，确保拿到更新检查容错修复）：
+通过 npm 安装（当前版本 `@0.2.0`）：
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.1.1
+dsh plugin --profile desktop add dsh-dl-steward@0.2.0
 ```
 
 也可以从 GitHub 获取源码后在本地挂载：
@@ -62,8 +63,8 @@ dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward
 
 | 工具 | 说明 |
 | --- | --- |
-| `steward_download` | 一次提交 1–32 个 URL；可选 `folder`、`name`、`headers`、`conflict`、`connections`、`autoSpeedUp`、`speedLimit`、`sha256`、`alternateUrls`、`parallelSources`、`clientRequestId`、`wait` / `timeoutMs` |
-| `steward_tasks` | `list` / `get` / `wait` / `pause` / `resume` / `cancel` / `remove` / `diagnostics` / `orphans` / `cleanup_orphans` |
+| `steward_download` | 一次提交 1–32 个 URL；可选 `folder`、`name`、`headers`、`conflict`、`connections`、`autoSpeedUp`、`speedLimit`、`sha256`、`alternateUrls`、`parallelSources`、`clientRequestId`、`wait` / `timeoutMs`、`wake`（后台任务在终态/需换源时唤醒调用 Agent，默认开启；`wait` 模式不重复唤醒） |
+| `steward_tasks` | `summary` / `list` / `get`（含逐轮提速回执）/ `wait` / `pause` / `resume` / `cancel` / `remove` / `diagnostics` / `doctor` / `probe` / `audit` / `orphans` / `cleanup_orphans` |
 
 其它插件可通过 `ctx.stewardDownloadSdk.bind('my-plugin')` 或 `import { createStewardSdk } from 'dsh-dl-steward/sdk'` 复用同一引擎、校验与任务中心。
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 — 2026-12-18
+
+### Added
+- **Agent 原生唤醒（R1.1）**：`steward_download` 在调用方允许时会携带 `exec.agent` 订阅任务状态；同一任务只在 `completed` / `failed` / 需要换源的 `waiting_network` 时唤醒一次，已唤醒终态清理，`wait:true` 不重复订阅，`wake:false` 可退出。`steward_tasks({action:"summary"})` 提供一行全局进度摘要。
+- **可解释提速回执（R1.2）**：任务诊断新增逐轮 `speedProbeHistory` 与 `speedReceipt`，`steward_tasks get` 直接输出基线、稳定性样本、每轮连接变化、实测增益对比要求、通过/失败、停止原因、尾段有界对冲与接管次数、429 冷却以及完整性回执。
+- **环境体检与有界线路探测（R1.2）**：新增只读 `doctor`（代理变量名、TLS、默认目录/授权根可写性、磁盘余量、主机画像，不联网）与 `probe`（按真实规划顺序对官方/镜像候选读取有界前缀，报告 HTTP 状态、Range、速度与推荐线路，不创建任务、不写磁盘、不更新画像）。
+- **append-only 本地审计账本（R1.3）**：新增 `lib/audit-ledger.js`，订阅任务事件记录创建/状态迁移/终态与校验回执，不记录 URL、请求头或凭据；支持按阈值轮转和 `steward_tasks({action:"audit"})` 查询/过滤。
+- **文档**：新增 `docs/roadmap-2026-12-18.md` 中长期路线与 `docs/audit-ledger.jsonl` 事件样例。
+
+### Changed
+- 版本、页面版本徽章、包元数据与安装说明升至 `0.2.0`；继续沿用 0.1.x 的持久化状态格式与公开 SDK，无破坏性迁移。
+
 ## 0.1.1 — 2026-12-18
 
 ### Fixed

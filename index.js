@@ -27,12 +27,16 @@ import { installHostFetchTakeover } from './lib/host-fetch-takeover.js'
 import { resolveOpenTarget, openWithDefaultApp } from './lib/open-target.js'
 import { createStewardSdk } from './lib/sdk.js'
 import { checkForUpdate, UPDATE_REPOSITORY_URL } from './lib/update-check.js'
+import { AgentWakeup, buildTaskSummary } from './lib/agent-wakeup.js'
+import { formatSpeedReceipt } from './lib/explain.js'
+import { runDoctor, formatDoctor, probeUrl, formatProbe } from './lib/operations.js'
+import { AuditLedger, formatAudit } from './lib/audit-ledger.js'
 
 export const name = 'dl-steward'
 export const inject = ['tools', 'systemPrompt', 'webServer']
 
 const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url))
-let PACKAGE_VERSION = '0.1.1'
+let PACKAGE_VERSION = '0.2.0'
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8'))
   if (typeof pkg.version === 'string' && pkg.version !== '') PACKAGE_VERSION = pkg.version
@@ -123,7 +127,7 @@ function taskDiagnosticsText(task) {
   return lines.join('\n')
 }
 
-export function createDownloadTool(manager) {
+export function createDownloadTool(manager, toolOptions = {}) {
   return {
     name: TOOL_NAME,
     description: '将 HTTP(S) 下载链接原样交给 dsh-dl-steward 并立即开始下载。任何下载任务（安装包、压缩包、模型、数据集、镜像、视频、音频、文档等）找到链接后必须立即调用本工具，禁止先用 curl/wget/Invoke-WebRequest/iwr/irm/requests/Node fetch 等测试、探测、测速或 HEAD/GET，禁止调用 ghd add/probe。支持一次提交多个 URL，插件自行处理重定向/文件名/断点续传/重试；新 GitHub Release 任务在插件内部对已配置备用镜像和官方直链进行有界采样，自动选最快可用线路并保留回退顺序，是否多连接由真实 Range 响应决定，不支持时回退单流，不会把配置连接数当作实际加速。可选 SHA-256 校验与整任务限速，任务状态持久化到磁盘。若后续步骤马上需要文件，可设 wait=true 等待完成（受 timeoutMs 限制）。',
@@ -144,6 +148,7 @@ export function createDownloadTool(manager) {
         alternateUrls: { type: 'array', items: { type: 'string' }, maxItems: 8, description: '可选：仅单 URL；调用方确认指向同一内容的备用直链，最多 8 个。主源遇到网络/临时源错误时依次故障转移；有 sha256 时才复用已下分片并最终强校验，否则换源前丢弃旧进度。跨域候选不发送自定义敏感头。' },
         parallelSources: { type: 'boolean', description: '可选：仅当同时提供 sha256 和 alternateUrls 时生效。将初始 Range 分片轮询分配给主源及确认同内容的备用源并行下载，跨源分片最后必须通过 SHA-256 才交付；备用源失败的分片自动退回主源。' },
         clientRequestId: { type: 'string', minLength: 1, maxLength: 120, description: '可选：本次提交的幂等键；重复调用同一键不会重复下载。' },
+        wake: { type: 'boolean', description: '可选：后台任务完成、失败或需要换源时，是否自动唤醒发起本次提交的 Agent 继续处理（默认 true；wait=true 时已有返回结果，不重复唤醒）。' },
       },
       required: ['urls'],
       additionalProperties: false,
@@ -170,7 +175,7 @@ export function createDownloadTool(manager) {
         return [{ type: 'text', text: lines.join('\n') }]
       },
     },
-    async execute(rawArgs) {
+    async execute(rawArgs, exec = {}) {
       try {
         const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {}
         if (!Array.isArray(args.urls) || args.urls.length === 0) return { ok: false, error: 'urls 必须是非空数组', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }
@@ -223,6 +228,12 @@ export function createDownloadTool(manager) {
         const ids = tasks.map((t) => t.id)
         const wait = args.wait === true
         const timeoutMs = Math.max(1000, Math.min(600000, Number(args.timeoutMs) || 120000))
+        const caller = exec && typeof exec === 'object' ? exec.agent : null
+        if (!wait && args.wake !== false && caller && toolOptions.wakeup && typeof toolOptions.wakeup.watch === 'function') {
+          for (const task of tasks) {
+            try { toolOptions.wakeup.watch(task.id, { agent: caller }) } catch { /* a wake hint never turns a submitted download into a failure */ }
+          }
+        }
         if (wait) {
           const result = await manager.wait(ids, timeoutMs)
           const current = ids.map((id) => manager.get(id)).filter(Boolean)
@@ -236,18 +247,23 @@ export function createDownloadTool(manager) {
   }
 }
 
-export function createTasksTool(manager) {
+export function createTasksTool(manager, toolOptions = {}) {
+  const ledger = toolOptions.ledger || manager.auditLedger || null
   return {
     name: TASKS_TOOL_NAME,
-    description: '查看/等待/暂停/继续/取消/移除 dsh-dl-steward 的下载任务，以及导出脱敏诊断和治理孤儿分片。action: list（全部任务）、get（单个任务，含诊断）、wait（等待任务结束，可带 taskId，省略则等待全部未结束任务）、pause、resume、cancel、remove、diagnostics（导出脱敏 JSON 诊断包）、orphans（扫描未被任务引用的 .steward.part）、cleanup_orphans（只清理超过 minAgeMs 的孤儿分片，默认 24 小时）。',
+    description: '查看/等待/暂停/继续/取消/移除 dsh-dl-steward 的下载任务，以及生成只读摘要、解释提速决策、体检和探测线路、查看审计，治理孤儿分片。action: summary（单行，适合每轮上下文）、list（全部任务）、get（单个任务，含基线→各轮测速→净增益→停止原因的结构化提速回执）、wait（等待任务结束，可带 taskId，省略则等待全部未结束任务）、pause、resume、cancel、remove、diagnostics（导出脱敏 JSON 诊断包）、doctor（本地环境体检：代理/证书/目录/磁盘/主机画像，不联网）、probe（只读取每个候选线路少量前缀，报告 Range/速度/建议，不创建任务）、audit（append-only 本地审计账本最近事件，可按 type 过滤）、orphans（扫描未被任务引用的 .steward.part）、cleanup_orphans（只清理超过 minAgeMs 的孤儿分片，默认 24 小时）。',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'get', 'wait', 'pause', 'resume', 'cancel', 'remove', 'diagnostics', 'orphans', 'cleanup_orphans'] },
+        action: { type: 'string', enum: ['summary', 'list', 'get', 'wait', 'pause', 'resume', 'cancel', 'remove', 'diagnostics', 'doctor', 'probe', 'audit', 'orphans', 'cleanup_orphans'] },
         taskId: { type: 'string', description: '任务 ID（get/pause/resume/cancel/remove 必填；wait 可选）。' },
         timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'wait 时最长等待毫秒数（默认 60000）。' },
         deleteFile: { type: 'boolean', description: 'remove 时是否同时删除已下载文件（默认 false）。' },
         minAgeMs: { type: 'integer', minimum: 0, description: 'cleanup_orphans 时仅删除年龄不小于该值的孤儿分片（默认 86400000，即 24 小时）。' },
+        url: { type: 'string', description: 'probe 时要检查的原始下载链接。' },
+        probeBytes: { type: 'integer', minimum: 4096, maximum: 1048576, description: 'probe 每条线路最多读取的前缀字节（默认 131072，最大 1 MiB）。' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, description: 'audit 时返回的最近事件数量（默认 30，最大 200）。' },
+        type: { type: 'string', description: 'audit 时仅返回指定事件类型，例如 task.state / task.observed / diagnostic.doctor / network.probe。' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -257,14 +273,21 @@ export function createTasksTool(manager) {
         type: 'object',
         properties: {
           ok: { type: 'boolean' }, tasks: { type: 'array', items: TASK_OUTPUT_SCHEMA },
+          summary: { type: 'string' },
            task: TASK_OUTPUT_SCHEMA, timedOut: { type: 'boolean' }, error: { type: 'string' }, errorCode: { type: 'string' }, errorAction: { type: 'string' }, retryable: { type: 'boolean' },
            removed: { type: 'object', properties: { id: { type: 'string' }, deleteFile: { type: 'boolean' }, fileDeleted: { type: 'boolean' }, partialDeleted: { type: 'boolean' } }, additionalProperties: true },
            diagnostics: { type: 'object', additionalProperties: true }, orphans: { type: 'array', items: { type: 'object', additionalProperties: true } },
+           doctor: { type: 'object', additionalProperties: true }, probe: { type: 'object', additionalProperties: true },
+           audit: { type: 'object', additionalProperties: true },
         },
         required: ['ok'],
       },
       render(args, value) {
         if (!value || value.ok !== true) return [{ type: 'text', text: 'dsh-dl-steward 操作失败' + (value && value.errorCode ? ' [' + value.errorCode + ']' : '') + '：' + (value && value.error ? value.error : '未知错误') + (value && value.errorAction ? '\n建议：' + value.errorAction : '') }]
+        if (args && args.action === 'summary') return [{ type: 'text', text: String(value.summary || '') }]
+        if (args && args.action === 'doctor') return [{ type: 'text', text: formatDoctor(value.doctor || {}) }]
+        if (args && args.action === 'probe') return [{ type: 'text', text: formatProbe(value.probe || {}) }]
+        if (args && args.action === 'audit') return [{ type: 'text', text: formatAudit(value.audit || {}) }]
         if (args && args.action === 'remove') {
           const removed = value.removed || {}
           const id = removed.id || (typeof args.taskId === 'string' ? args.taskId : '')
@@ -287,7 +310,10 @@ export function createTasksTool(manager) {
         const list = Array.isArray(value.tasks) ? value.tasks : (value.task ? [value.task] : [])
         if (list.length === 0) return [{ type: 'text', text: 'dsh-dl-steward：当前没有任务。' }]
         const lines = list.map((task) => '- ' + taskStatusLine(task))
-        if (args && args.action === 'get' && list.length === 1) lines.push(taskDiagnosticsText(list[0]))
+        if (args && args.action === 'get' && list.length === 1) {
+          lines.push(taskDiagnosticsText(list[0]))
+          lines.push(...formatSpeedReceipt(list[0].diagnostics && list[0].diagnostics.speedReceipt))
+        }
         if (value.timedOut === true) lines.push('等待已超时，任务仍在后台继续。')
         return [{ type: 'text', text: lines.join('\n') }]
       },
@@ -297,7 +323,22 @@ export function createTasksTool(manager) {
         const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {}
         const action = args.action
         const id = typeof args.taskId === 'string' ? args.taskId.trim() : ''
+        if (action === 'summary') return { ok: true, summary: buildTaskSummary(manager.list()) }
         if (action === 'diagnostics') return { ok: true, diagnostics: manager.diagnosticBundle() }
+        if (action === 'doctor') {
+          const doctor = runDoctor(manager)
+          try { ledger?.record('diagnostic.doctor', { overall: doctor.overall, checks: doctor.checks.map((c) => ({ id: c.id, status: c.status })) }) } catch { /* ignore */ }
+          return { ok: true, doctor }
+        }
+        if (action === 'probe') {
+          if (typeof args.url !== 'string' || args.url.trim() === '') return { ok: false, error: 'probe 需要 url' }
+          const probe = await probeUrl(manager, args.url.trim(), { bytes: args.probeBytes, timeoutMs: args.timeoutMs || 3000 })
+          try { ledger?.record('network.probe', { candidates: probe.candidates.map((c) => ({ host: c.host, role: c.role, ok: c.ok, status: c.status, rangeSupported: c.rangeSupported, bytesPerSec: c.bytesPerSec, errorCode: c.errorCode })), recommended: probe.recommended ? { host: probe.recommended.host, role: probe.recommended.role } : null }) } catch { /* ignore */ }
+          return { ok: true, probe }
+        }
+        if (action === 'audit') {
+          return { ok: true, audit: ledger ? ledger.summary({ limit: args.limit, type: args.type }) : { schema: 'dsh-dl-steward-audit/v1', total: 0, counts: {}, events: [], file: '' } }
+        }
         if (action === 'orphans') return { ok: true, orphans: manager.listOrphans() }
         if (action === 'cleanup_orphans') return { ok: true, cleanup: manager.cleanupOrphans({ minAgeMs: args.minAgeMs }) }
         const needId = action === 'get' || action === 'pause' || action === 'resume' || action === 'cancel' || action === 'remove'
@@ -663,6 +704,9 @@ function installTakeover(scope, manager) {
   const disposers = []
   const add = (value) => { if (typeof value === 'function' || (value && typeof value.dispose === 'function')) disposers.push(value) }
 
+  const wakeup = new AgentWakeup(manager, { logger: scope.logger })
+  add(() => wakeup.dispose())
+
   try {
     if (scope.systemPrompt && typeof scope.systemPrompt.section === 'function') {
       add(scope.systemPrompt.section({ name: PROMPT_SECTION, order: 490, text: SYSTEM_PROMPT }))
@@ -671,8 +715,8 @@ function installTakeover(scope, manager) {
 
   try {
     if (scope.tools && typeof scope.tools.register === 'function') {
-      add(scope.tools.register(createDownloadTool(manager)))
-      add(scope.tools.register(createTasksTool(manager)))
+      add(scope.tools.register(createDownloadTool(manager, { wakeup })))
+      add(scope.tools.register(createTasksTool(manager, { ledger: manager.auditLedger || null })))
     }
   } catch { /* ignore */ }
 
@@ -707,6 +751,12 @@ export function apply(ctx) {
   const manager = new DownloadManager({ resumeInterrupted: true })
   loadSettings(manager)
   manager.pluginInfo = { name, pid: process.pid, preloadPath: PRELOAD_PATH, version: PACKAGE_VERSION }
+  let detachAudit = () => {}
+  try {
+    const auditLedger = new AuditLedger({ file: path.join(path.dirname(manager.stateFile), 'audit-ledger.jsonl') })
+    manager.auditLedger = auditLedger
+    detachAudit = auditLedger.attach(manager)
+  } catch { manager.auditLedger = null }
 
   try { ctx.provide('stewardDownload', manager) } catch { /* ignore */ }
   const sdk = createStewardSdk(manager, { caller: 'dsh-plugin' })
@@ -745,9 +795,10 @@ export function apply(ctx) {
 
   ctx.effect(() => () => {
     try { sdk.dispose() } catch { /* ignore */ }
+    try { detachAudit() } catch { /* ignore */ }
     try { manager.dispose() } catch { /* ignore */ }
   }, 'dl-steward: downloader cleanup')
 }
 
 export { createStewardSdk, StewardSdk, StewardSdkError } from './lib/sdk.js'
-export const __testing = { createDownloadTool, createTasksTool, createTasksHandler, settingsPayload, prepareSubprocessSpec, installSubprocessGuard, makeNodeOptions, PRELOAD_PATH, GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin, readSettings, updateSettings, wrapPluginManager, resolveOpenTarget, openWithDefaultApp, installPluginDownloadBroker, installHostFetchTakeover }
+export const __testing = { createDownloadTool, createTasksTool, createTasksHandler, settingsPayload, prepareSubprocessSpec, installSubprocessGuard, makeNodeOptions, PRELOAD_PATH, GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin, readSettings, updateSettings, wrapPluginManager, resolveOpenTarget, openWithDefaultApp, installPluginDownloadBroker, installHostFetchTakeover, AuditLedger }

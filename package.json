@@ -1,9 +1,9 @@
 {
   "name": "dsh-dl-steward",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": false,
   "icon": "./assets/icon.svg",
-  "description": "下载管家（dsh-dl-steward）— DSH 强制下载接管插件（下载引擎 + 冲突联动 + 插件管理器 tarball 接管 + 任务中心 + 设置面板）",
+  "description": "下载管家（dsh-dl-steward）— DSH 下载控制面：可信接管、可解释加速、可恢复传输、可审计交付",
   "license": "MIT",
   "author": "mymofo",
   "type": "module",
