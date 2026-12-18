@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 — 2026-12-18
+
+### Added
+- **R2 状态 schema v3 与无损迁移**：新增纯函数状态迁移层，旧 v1/v2 任务文件加载时保留已收字节、分片、校验与来源字段，并原子写回 v3；未知未来版本或损坏状态不会被猜测覆盖。
+- **统一领域事件总线**：任务快照统一发布为 `task.updated/completed/failed/waiting_network/source.degraded`，Agent 唤醒与审计账本都从同一总线消费，新增 `steward_tasks({action:"events"})` 读取最近事件。
+- **孤儿分片保留策略**：新增 `orphan_policy` / `orphanPolicy()`，按保留天数生成 dry-run 清理计划；必须同时传 `dryRun:false` 与 `confirm:true` 才会删除，且只清理未被任何任务引用的旧 `.steward.part`。
+
+### Changed
+- **R3 温和拆模块**：将 24 个纯 URL／文件名／响应头／限速解析工具提取到 `lib/protocol-utils.js`，`lib/downloader.js` 保留同名导出（同一函数引用），引擎方法与对外 API 不变；新增 `tests/r3-compat.test.mjs` 锁定兼容性。
+
+### Tests
+- 新增 `tests/r2-resilience.test.mjs` 与 `tests/r3-compat.test.mjs`；全量 **125 项测试通过**。
+
 ## 0.2.0 — 2026-12-18
 
 ### Added
