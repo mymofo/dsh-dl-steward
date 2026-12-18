@@ -114,12 +114,15 @@ test('设置页移除顶部小标题与副文案，自动提速和自动选线�
 })
 
 test('任务表格：表头居中、诊断条紧凑、状态列位于最左侧', () => {
-  assert.match(source, /grid-template-columns:76px minmax\(150px,1\.65fr\) 48px minmax\(132px,1fr\) 204px/)
+  assert.match(source, /grid-template-columns:68px minmax\(180px,2\.65fr\) 40px minmax\(92px,\.86fr\) minmax\(64px,\.5fr\) minmax\(62px,\.46fr\) 48px/)
   assert.match(source, /\.steward-fd-pill \.steward-fd-cols\{[^}]*text-align:center\}/)
   assert.match(source, /\.steward-fd-pill \.steward-fd-col-pct, \.steward-fd-pill \.steward-fd-col-ops\{text-align:center\}/)
-  assert.match(source, /\.steward-fd-pill \.steward-fd-diag\{[^}]*padding:2px 6px;[^}]*font-size:10px;line-height:14px/)
-  const headers = source.slice(source.indexOf("className: 'steward-fd-cols'"), source.indexOf("className: 'steward-fd-rows'"))
+  assert.doesNotMatch(source, /\.steward-fd-pill \.steward-fd-diag\{/)
+  const headers = source.slice(source.indexOf("className: 'steward-fd-cols'"), source.indexOf('displayedTasks.length === 0'))
   assert.ok(headers.indexOf("'状态'") < headers.indexOf("'文件'"))
+  assert.ok(headers.indexOf("'大小'") < headers.indexOf("'速度'") && headers.indexOf("'速度'") < headers.indexOf("'剩余时间'"))
+  assert.ok(headers.indexOf("'剩余时间'") < headers.indexOf("'操作'"))
+  assert.ok(!headers.includes("'大小 / 速度'"))
   assert.doesNotMatch(headers, /textAlign: 'right'/)
   const row = source.slice(source.indexOf("className: 'steward-fd-row', role: 'row'"), source.indexOf('h(\'span\', { className: \'steward-fd-pct\'', source.indexOf("className: 'steward-fd-row', role: 'row'")))
   assert.ok(row.indexOf("className: 'steward-fd-status'") < row.indexOf("className: 'steward-fd-file'"))

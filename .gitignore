@@ -8,3 +8,5 @@ benchmarks/results/
 design/
 docs/acceptance-*/
 docs/*-report.md
+.tmp-*
+ui-slim-*/

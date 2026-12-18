@@ -148,7 +148,7 @@ export function createDownloadTool(manager, toolOptions = {}) {
         alternateUrls: { type: 'array', items: { type: 'string' }, maxItems: 8, description: '可选：仅单 URL；调用方确认指向同一内容的备用直链，最多 8 个。主源遇到网络/临时源错误时依次故障转移；有 sha256 时才复用已下分片并最终强校验，否则换源前丢弃旧进度。跨域候选不发送自定义敏感头。' },
         parallelSources: { type: 'boolean', description: '可选：仅当同时提供 sha256 和 alternateUrls 时生效。将初始 Range 分片轮询分配给主源及确认同内容的备用源并行下载，跨源分片最后必须通过 SHA-256 才交付；备用源失败的分片自动退回主源。' },
         clientRequestId: { type: 'string', minLength: 1, maxLength: 120, description: '可选：本次提交的幂等键；重复调用同一键不会重复下载。' },
-        wake: { type: 'boolean', description: '可选：后台任务完成、失败或需要换源时，是否自动唤醒发起本次提交的 Agent 继续处理（默认 true；wait=true 时已有返回结果，不重复唤醒）。' },
+        wake: { type: 'boolean', description: '可选：是否允许后台任务完成、失败或需要换源时唤醒发起本次提交的 Agent（默认不唤醒；仅显式传 true 才订阅，且只在该 Agent 空闲时通知，忙碌时直接丢弃，不进入排队消息；wait=true 时不订阅）。' },
       },
       required: ['urls'],
       additionalProperties: false,
@@ -198,6 +198,7 @@ export function createDownloadTool(manager, toolOptions = {}) {
         if (args.conflict !== undefined && !['keep', 'keepBoth', 'overwrite', 'skip'].includes(args.conflict)) return { ok: false, error: 'conflict 只能是 keep、keepBoth、overwrite 或 skip' }
         if (args.connections !== undefined && (!Number.isInteger(args.connections) || args.connections < 1 || args.connections > 64)) return { ok: false, error: 'connections 必须是 1-64 的整数' }
         if (args.autoSpeedUp !== undefined && typeof args.autoSpeedUp !== 'boolean') return { ok: false, error: 'autoSpeedUp 必须是布尔值' }
+        if (args.wake !== undefined && typeof args.wake !== 'boolean') return { ok: false, error: 'wake 必须是布尔值', errorCode: 'STEWARD_INVALID_ARGUMENT', retryable: false }
         if (args.speedLimit !== undefined) parseByteRate(args.speedLimit)
         if (args.sha256 !== undefined && args.sha256 !== null && String(args.sha256).trim() !== '' && urls.length > 1) return { ok: false, error: 'sha256 仅适用于单个 URL；多个 URL 请分批提交' }
         if (args.alternateUrls !== undefined && args.alternateUrls !== null) {
@@ -229,7 +230,7 @@ export function createDownloadTool(manager, toolOptions = {}) {
         const wait = args.wait === true
         const timeoutMs = Math.max(1000, Math.min(600000, Number(args.timeoutMs) || 120000))
         const caller = exec && typeof exec === 'object' ? exec.agent : null
-        if (!wait && args.wake !== false && caller && toolOptions.wakeup && typeof toolOptions.wakeup.watch === 'function') {
+        if (args.wake === true && !wait && caller && toolOptions.wakeup && typeof toolOptions.wakeup.watch === 'function') {
           for (const task of tasks) {
             try { toolOptions.wakeup.watch(task.id, { agent: caller }) } catch { /* a wake hint never turns a submitted download into a failure */ }
           }

@@ -2,7 +2,7 @@
 
 **[简体中文](README.md) · [English](README.en.md)**
 
-![npm 版本：v0.3.2](https://img.shields.io/badge/npm-v0.3.2-blue?style=plastic) ![npm 月下载量：0/month](https://img.shields.io/badge/downloads-0%2Fmonth-brightgreen?style=plastic) ![GitHub stars：0](https://img.shields.io/badge/stars-0-blue?style=plastic) ![License：MIT](https://img.shields.io/badge/license-MIT-brightgreen?style=plastic)
+![npm 版本](https://img.shields.io/npm/v/dsh-dl-steward?style=plastic) ![npm 月下载量](https://img.shields.io/npm/dm/dsh-dl-steward?style=plastic) ![GitHub stars](https://img.shields.io/github/stars/mymofo/dsh-dl-steward?style=plastic) ![License：MIT](https://img.shields.io/badge/license-MIT-brightgreen?style=plastic)
 
 ![下载管家图标：紫蓝渐变底上三张向右上方规则叠放的任务卡，前景冰白卡带下载箭头](assets/icon-180.png)
 
@@ -10,13 +10,16 @@
 
 `dsh-dl-steward`（下载管家）是面向 DeepSeek Harness 的 HTTP(S) 下载接管插件。它让 AI 把下载链接交给 `steward_download`，把后台传输、断点续传、完整性校验和进度控制收拢到同一处，并在对话旁实时展示。
 
-适用：DSH `0.3.x` · Node.js ≥ 20 · 版本 `0.3.2` · MIT
+适用：DSH `0.3.x` · Node.js ≥ 20 · 源码版本 `0.3.5` · MIT
 
-> 发布状态：GitHub 源码、v0.1.x、v0.2.0、v0.3.0、v0.3.1 与 v0.3.2 Release、npm 包 `dsh-dl-steward@0.3.2` 均已发布；插件市场收录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 审核。
+> 发布状态：当前版本 **v0.3.5**；npm 公开版本以官方 registry 的 `latest` 为准。插件市场收录由 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 审核，本项目的[收录申请 #24085](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/24085) 状态以该 PR 为准。
 
 - **R2 韧性升级（0.3.0）**：任务状态 schema `v3` 无损迁移；统一领域事件总线驱动唤醒与审计；新增 `events` 与 `orphan_policy`：按保留天数生成孤儿分片清理计划，默认只读 dry-run，必须明确 `dryRun:false` + `confirm:true` 才删除。
 - **一键安装更新（0.3.1）**：检测到新版本后，底部主按钮变为「安装新版本」；宿主重新核对受信任更新源并只安装固定的 `dsh-dl-steward@<latest>` 包，安装过程防重复触发并显示进度，完成后自动刷新界面。GitHub 图标左侧新增「给作者加⭐」入口。
 - **安装桥超时与回退（0.3.2）**：插件安装的 npm metadata 代理增加 12 秒绝对总时限、慢源回退 npmmirror、60 秒冷却和认证头隔离，修复 pnpm 校验 500+ 条 lockfile 时被单个慢响应拖到约 10 分钟的问题。
+- **设置页与任务中心体验精修（0.3.3）**：保存栏三态反馈与按钮禁用联动；表单错误就地定位并聚焦；任务条改为轨道式聚合状态条及带数量的筛选；失败建议直接跟在失败行下方，主操作与次级操作分层；策略 Tooltip、折叠摘要、HTTPS 风险二次确认、HuggingFace 分段选择与任务栏无障碍语义同步完善。
+- **唤醒兼容与界面精修（0.3.4）**：修复下载完成、失败或换源唤醒在 DSH Session V4 触发「本轮运行失败」的问题；V4 及未知版本使用 producer-owned `plugin:dsh-dl-steward` source，仅 pre-V4 会话保留历史写法。任务条改为按字节加权的总体完成进度环、文件名优先的七列重排，以及无边框整行浅底的紧凑「更多」操作条。
+- **通知默认不打扰与任务条收尾（0.3.5）**：`wake` 改为显式 opt-in，仅 `wake:true` 且发起 Agent 空闲时通知一次，忙碌或状态未知时直接丢弃，不写入对话排队消息；任务条使用 17px 总体进度圆环（空闲灰、运行蓝、仅暂停橙），运行中显示总体完成百分比，并加宽文件名列；任务列表滚动槽底色由表头、任务行、悬停高亮与「更多」完整铺满；复制和打开成功不再弹绿色提示；取消任务经两次确认后中止，并只清理本任务自己的未完成文件与临时分片。
 
 ## 界面一览
 
@@ -36,14 +39,14 @@
 - **签名与镜像**：HuggingFace `/resolve/` 签名 CDN 过期（401/403/410）时保留 Range 现状重新解析；支持 HuggingFace 镜像、GitHub Release/Raw 备用线路与有界测速选线。
 - **更广的接管面**：DSH 插件管理器 tarball / registry 依赖、桌面保存、GHD 兼容 broker（如 DrawAI `ghdDownload`）、宿主全局 `fetch` 外网直链 GET、uv 工具链下载。
 - **可观测与治理**：任务中心 2.0、脱敏诊断包、孤儿 `.steward.part` 扫描与按闲置时间清理；公开 `stewardDownloadSdk` 服务供其它插件接入。
-- **Agent 原生控制面（0.2.0）**：后台任务完成/失败/需换源时一次性唤醒发起 Agent；一行全局摘要；`get` 提供可解释提速回执；`doctor` 环境体检与 `probe` 有界线路探测；append-only 本地审计账本记录状态迁移与完整性结果且不保存 URL/请求头。
+- **Agent 原生控制面（0.2.0；0.3.5 起唤醒改为显式选择）**：后台进度始终在任务中心和 `steward_tasks` 中可见；默认不向对话投递完成/失败/需换源消息，只有显式 `wake:true` 且发起 Agent 空闲时才唤醒一次；一行全局摘要；`get` 提供可解释提速回执；`doctor` 环境体检与 `probe` 有界线路探测；append-only 本地审计账本记录状态迁移与完整性结果且不保存 URL/请求头。
 
 ## 安装与使用
 
-通过 npm 安装（当前版本 `@0.3.2`）：
+通过 npm 安装（当前版本 `@0.3.5`）：
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.3.2
+dsh plugin --profile desktop add dsh-dl-steward@0.3.5
 ```
 
 也可以从 GitHub 获取源码后在本地挂载：
@@ -67,7 +70,7 @@ dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward
 
 | 工具 | 说明 |
 | --- | --- |
-| `steward_download` | 一次提交 1–32 个 URL；可选 `folder`、`name`、`headers`、`conflict`、`connections`、`autoSpeedUp`、`speedLimit`、`sha256`、`alternateUrls`、`parallelSources`、`clientRequestId`、`wait` / `timeoutMs`、`wake`（后台任务在终态/需换源时唤醒调用 Agent，默认开启；`wait` 模式不重复唤醒） |
+| `steward_download` | 一次提交 1–32 个 URL；可选 `folder`、`name`、`headers`、`conflict`、`connections`、`autoSpeedUp`、`speedLimit`、`sha256`、`alternateUrls`、`parallelSources`、`clientRequestId`、`wait` / `timeoutMs`、`wake`（默认不唤醒；仅显式 `true` 才在 Agent 空闲时通知一次终态/需换源；忙碌或状态未知时直接丢弃，不进入排队消息；`wait` 模式不订阅） |
 | `steward_tasks` | `summary` / `list` / `get`（含逐轮提速回执）/ `wait` / `pause` / `resume` / `cancel` / `remove` / `diagnostics` / `doctor` / `probe` / `audit` / `orphans` / `cleanup_orphans` |
 
 其它插件可通过 `ctx.stewardDownloadSdk.bind('my-plugin')` 或 `import { createStewardSdk } from 'dsh-dl-steward/sdk'` 复用同一引擎、校验与任务中心。
@@ -85,7 +88,7 @@ dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward
 | 范围 | 内容与约定 |
 | --- | --- |
 | 插件运行包（由 `package.json#files` 白名单控制） | `index.js`、`client.js`、`lib/`、`assets/` 图标、`docs/screenshots/` 文档截图、`cordis.patch.yml`、`open.ps1`、双语 README、CHANGELOG、LICENSE |
-| GitHub 仓库源码 | 上述运行文件与文档，加上 `tests/`、`benchmarks/download-benchmark.mjs`、设计规范与 `.gitignore` |
+| GitHub 仓库源码 | 上述运行文件与文档，加上 `tests/`、`benchmarks/download-benchmark.mjs`、设计规范、`RELEASING.md` 与 `.gitignore` |
 | 仅本地保留，不上传 | 本机验收日志与截图（`docs/acceptance-*`）、开发报告（`docs/*-report.md`）、`design/` 草稿与预览、`benchmarks/results/` 生成结果、`.local/`、`.previews/`、运行期 `node_modules/` |
 
 ```powershell
@@ -104,6 +107,7 @@ node benchmarks/download-benchmark.mjs --runs=3 --size-mb=8
 
 - [English README](README.en.md)
 - [完整更新日志](CHANGELOG.md)
+- [发布与上架清单](RELEASING.md)
 - [MIT License](LICENSE)
 
 **下载管家，把每一次下载变成可检查、可控制、可交付的任务。**

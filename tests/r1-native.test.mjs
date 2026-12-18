@@ -36,9 +36,14 @@ function fakeManager(tasks = []) {
   return m
 }
 
-function fakeAgent() {
+function fakeAgent(sessionVersion, status = 'idle') {
   const calls = []
-  return { calls, followup(message) { calls.push(message) } }
+  return {
+    calls,
+    status,
+    ...(sessionVersion === undefined ? {} : { session: { header: { version: sessionVersion } } }),
+    followup(message) { calls.push(message) },
+  }
 }
 
 test('R1 wakeup: completed task wakes its agent once with a concise message', () => {
@@ -58,7 +63,11 @@ test('R1 wakeup: completed task wakes its agent once with a concise message', ()
   assert.equal(agent.calls.length, 1)
   const message = agent.calls[0]
   assert.equal(message.role, 'user')
+  assert.match(message.id, /^steward-wake-/)
   assert.deepEqual(message.content.map((block) => block.type), ['text'])
+  // Session V4 rejects the retired { kind: 'plugin', plugin } wrapper; the
+  // wakeup must carry this plugin's producer-owned kind (unknown version → current shape).
+  assert.deepEqual(message.source, { kind: 'plugin:dsh-dl-steward' })
   assert.match(message.content[0].text, /下载管家/)
   assert.match(message.content[0].text, /已完成/)
   assert.match(message.content[0].text, /report\.pdf/)
@@ -68,6 +77,29 @@ test('R1 wakeup: completed task wakes its agent once with a concise message', ()
   wake.dispose()
   manager.emit('task', { ...done, id: 't2' })
   assert.equal(agent.calls.length, 1)
+})
+
+test('R1 wakeup: source kind is producer-owned on V4 sessions and legacy only on pre-V4', () => {
+  const done = { id: 't4', fileName: 'setup.exe', status: 'completed', size: 10, received: 10 }
+  for (const [version, expected] of [
+    [4, { kind: 'plugin:dsh-dl-steward' }],
+    [5, { kind: 'plugin:dsh-dl-steward' }],
+    [undefined, { kind: 'plugin:dsh-dl-steward' }],
+    [3, { kind: 'plugin', plugin: 'dsh-dl-steward' }],
+    [2, { kind: 'plugin', plugin: 'dsh-dl-steward' }],
+  ]) {
+    const manager = fakeManager()
+    const agent = fakeAgent(version)
+    const wake = new mod.AgentWakeup(manager)
+    wake.watch('t4', { agent })
+    manager.emit('task', done)
+    assert.equal(agent.calls.length, 1)
+    assert.deepEqual(agent.calls[0].source, expected, 'session version ' + version)
+    if (expected.kind !== 'plugin') {
+      assert.equal(agent.calls[0].source.plugin, undefined, 'no retired plugin field on V4')
+    }
+    wake.dispose()
+  }
 })
 
 test('R1 wakeup: waiting_network raises needs-source once, later completion still wakes', () => {
@@ -90,7 +122,7 @@ test('R1 wakeup: waiting_network raises needs-source once, later completion stil
 test('R1 wakeup: failed task with source error asks for a new source; followup failures stay isolated', () => {
   const manager = fakeManager()
   const messages = []
-  const agent = { followup(m) { messages.push(m); throw new Error('session closed') } }
+  const agent = { status: 'idle', followup(m) { messages.push(m); throw new Error('session closed') } }
   const wake = new mod.AgentWakeup(manager)
   wake.watch('t3', { agent })
   assert.doesNotThrow(() => manager.emit('task', {
@@ -120,7 +152,29 @@ test('R1 summary: one line carries active count, furthest task, aggregate speed 
   assert.match(line, /等待网络/)
 })
 
-test('R1 download tool: background tasks watch the calling agent by default and can opt out', async () => {
+test('R1 wakeup: an active agent never receives queued completion notifications', () => {
+  const manager = fakeManager()
+  const agent = fakeAgent(undefined, 'running')
+  const wake = new mod.AgentWakeup(manager)
+  assert.equal(wake.watch('t5', { agent }).watched, true)
+  manager.emit('task', {
+    id: 't5', fileName: 'archive.zip', status: 'completed', size: 2048, received: 2048,
+    progress: 100, filePath: 'D:\\Downloads\\archive.zip', diagnostics: {},
+  })
+  assert.equal(agent.calls.length, 0)
+  assert.equal(wake.stats.delivered, 0)
+  assert.equal(wake.stats.suppressed, 1)
+  // Unknown status is treated conservatively too: never risk a queued message.
+  const unknown = fakeAgent()
+  delete unknown.status
+  wake.watch('t6', { agent: unknown })
+  manager.emit('task', { id: 't6', fileName: 'other.zip', status: 'waiting_network', diagnostics: {} })
+  assert.equal(unknown.calls.length, 0)
+  assert.equal(wake.stats.suppressed, 2)
+  wake.dispose()
+})
+
+test('R1 download tool: completion notifications are opt-in and only an explicit wake:true watches', async () => {
   const manager = fakeManager()
   const watched = []
   const wakeup = { watch(id, options) { watched.push({ id, agent: options.agent }); return { watched: true } } }
@@ -128,12 +182,16 @@ test('R1 download tool: background tasks watch the calling agent by default and 
   const agent = fakeAgent()
   const first = await tool.execute({ urls: ['https://example.com/a.bin'] }, { agent })
   assert.equal(first.ok, true)
-  assert.equal(watched.length, 1)
-  assert.equal(watched[0].agent, agent)
-  const second = await tool.execute({ urls: ['https://example.com/b.bin'], wake: false }, { agent })
+  assert.equal(watched.length, 0)
+  const second = await tool.execute({ urls: ['https://example.com/b.bin'], wake: true }, { agent })
   assert.equal(second.ok, true)
   assert.equal(watched.length, 1)
+  assert.equal(watched[0].agent, agent)
+  const third = await tool.execute({ urls: ['https://example.com/c.bin'], wake: false }, { agent })
+  assert.equal(third.ok, true)
+  assert.equal(watched.length, 1)
   assert.match(tool.parameters.properties.wake.description, /完成/)
+  assert.match(tool.parameters.properties.wake.description, /默认不/)
 })
 
 test('R1 tasks tool: summary action exposes the compact status line', async () => {
