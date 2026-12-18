@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.2 — 2026-12-18
+
+### Fixed
+- **插件安装耗时异常（约 9–10 分钟）**：pnpm 安装前校验 lockfile 时，内部 registry bridge 代理 `billion-context` 等大体积 metadata 会被上游慢速滴流长期占住；旧实现只有 30 秒空闲超时且必须缓冲完整个 JSON 才回包，pnpm 的请求超时重试叠加后拖成近十分钟。现为每个 metadata 请求设置独立绝对总时限（默认 12 秒，覆盖响应头与完整正文），到点立即中止上游并返回 504；从官方 npm registry 请求超时、网络错误、429 或 5xx 时自动回退到 npmmirror 仅获取公开 metadata，并在 60 秒冷却窗口内优先走回退源，不再让每个包重复等待。客户端断开时同步销毁上游请求；回退请求绝不携带 `Authorization`，私有 registry 不启用公共镜像回退；实际 tarball 仍经 Steward 下载并沿用原始 integrity 校验。
+- 新增 `tests/registry-bridge-hardening.test.mjs`：覆盖慢速滴流触发绝对超时并快速回退、回退不泄漏认证头、回退 metadata 的 tarball 仍重写为 Steward 本地地址、冷却期内不重复撞慢源、无回退源时 504 快速失败、健康主源不触碰回退源。
+
+### Tests
+- 全量 **133 项测试通过**。
+
 ## 0.3.1 — 2026-12-18
 
 ### Added
