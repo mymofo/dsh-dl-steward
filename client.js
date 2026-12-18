@@ -494,6 +494,8 @@ window.__ModuleLoader__.load({
       } catch (e) { return false }
     }
     var UPDATE_CHECK_URL = '/dl-steward/update-check'
+    var UPDATE_INSTALL_URL = '/dl-steward/update/install'
+    var UPDATE_STATUS_URL = '/dl-steward/update/status'
     var REPOSITORY_URL = 'https://github.com/mymofo/dsh-dl-steward'
     function themeSnapshotIsDark(snapshot) {
       if (!snapshot || typeof snapshot !== 'object') return null
@@ -1304,14 +1306,19 @@ window.__ModuleLoader__.load({
 .steward-fd-side-card .steward-fd-switch-title{font-size:12px;font-weight:600;white-space:nowrap}
 .steward-fd-side-card .steward-fd-switch-icon{color:var(--steward-page-accent-text)}
 .steward-fd-nav-foot{margin-top:10px;padding-top:10px;border-top:1px solid var(--steward-page-border);display:flex;flex-direction:column;gap:6px}
-.steward-fd-nav-foot-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 3px}
-.steward-fd-version{font-size:11px;line-height:1.4;color:var(--steward-page-muted);font-variant-numeric:tabular-nums}
-.steward-fd-github{display:inline-flex;align-items:center;gap:4px;color:var(--steward-page-accent-text);font-size:11px;font-weight:600;text-decoration:none;line-height:1.4}
-.steward-fd-github:hover{text-decoration:underline}
-.steward-fd-github:focus-visible,.steward-fd-update-btn:focus-visible{outline:2px solid var(--steward-page-focus);outline-offset:2px}
+    .steward-fd-nav-foot-row{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 3px}
+    .steward-fd-nav-links{display:inline-flex;align-items:center;gap:8px;min-width:0}
+    .steward-fd-version{font-size:11px;line-height:1.4;color:var(--steward-page-muted);font-variant-numeric:tabular-nums}
+    .steward-fd-star{display:inline-flex;align-items:center;gap:2px;color:var(--steward-page-sub);font-size:11px;font-weight:600;line-height:1.4;text-decoration:none;white-space:nowrap}
+    .steward-fd-star:hover{color:var(--steward-page-accent-text);text-decoration:underline}
+    .steward-fd-github{display:inline-flex;align-items:center;gap:4px;color:var(--steward-page-accent-text);font-size:11px;font-weight:600;text-decoration:none;line-height:1.4}
+    .steward-fd-github:hover{text-decoration:underline}
+    .steward-fd-star:focus-visible,.steward-fd-github:focus-visible,.steward-fd-update-btn:focus-visible{outline:2px solid var(--steward-page-focus);outline-offset:2px}
 .steward-fd-update-btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:30px;padding:0 10px;border:1px solid var(--steward-page-border-strong);border-radius:8px;background:var(--steward-page-panel);color:var(--steward-page-text);font:inherit;font-size:11px;font-weight:600;cursor:pointer;transition:background .15s ease,border-color .15s ease}
-.steward-fd-update-btn:hover:not(:disabled){border-color:var(--steward-page-accent-border);background:var(--steward-page-accent-soft);color:var(--steward-page-accent-text)}
-.steward-fd-update-btn:disabled{opacity:.6;cursor:default}
+    .steward-fd-update-btn:hover:not(:disabled){border-color:var(--steward-page-accent-border);background:var(--steward-page-accent-soft);color:var(--steward-page-accent-text)}
+    .steward-fd-update-btn.is-install{background:var(--steward-page-primary);border-color:var(--steward-page-primary);color:#fff;box-shadow:var(--steward-page-primary-shadow)}
+    .steward-fd-update-btn.is-install:hover:not(:disabled){background:var(--steward-page-primary-hover);border-color:var(--steward-page-primary-hover);color:#fff}
+    .steward-fd-update-btn:disabled{opacity:.6;cursor:default}
 .steward-fd-update-msg{font-size:11px;line-height:1.45;color:var(--steward-page-sub);overflow-wrap:anywhere;padding:0 2px}
 .steward-fd-update-msg.is-ok{color:var(--steward-page-ok-text)}
 .steward-fd-update-msg.is-update{color:var(--steward-page-accent-text)}
@@ -1516,6 +1523,10 @@ window.__ModuleLoader__.load({
       var checkingPair = React.useState(false)
       var checkingUpdate = checkingPair[0]
       var setCheckingUpdate = checkingPair[1]
+      var installPair = React.useState('')
+      var installingVersion = installPair[0]
+      var setInstallingVersion = installPair[1]
+      var installTimerRef = React.useRef(null)
 
       function flash(message) {
         setNotice(message)
@@ -1538,7 +1549,10 @@ window.__ModuleLoader__.load({
 
       React.useEffect(function () {
         load()
-        return function () { if (noticeTimer.current) window.clearTimeout(noticeTimer.current) }
+        return function () {
+          if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+          if (installTimerRef.current) window.clearTimeout(installTimerRef.current)
+        }
       }, [])
 
       function setField(key, value) {
@@ -1604,7 +1618,7 @@ window.__ModuleLoader__.load({
       }
 
       function runUpdateCheck() {
-        if (checkingUpdate) return
+        if (checkingUpdate || installingVersion) return
         setCheckingUpdate(true)
         setUpdateInfo(null)
         requestJson(UPDATE_CHECK_URL, 'GET').then(function (body) {
@@ -1613,6 +1627,59 @@ window.__ModuleLoader__.load({
         }).catch(function (err) {
           setUpdateInfo({ status: 'error', error: describeError(err) })
         }).then(function () { setCheckingUpdate(false) })
+      }
+
+      function failUpdateInstall(message, target) {
+        setInstallingVersion('')
+        setUpdateInfo({ status: 'error', error: message, latestVersion: target || null })
+      }
+
+      function finishUpdateInstall(target) {
+        if (installTimerRef.current) window.clearTimeout(installTimerRef.current)
+        setInstallingVersion('')
+        setPluginVersion(target)
+        setUpdateInfo({ status: 'installed', latestVersion: target })
+        flash('新版本 v' + target + ' 已安装，正在刷新界面…')
+        installTimerRef.current = window.setTimeout(function () {
+          installTimerRef.current = null
+          window.location.reload()
+        }, 1100)
+      }
+
+      function pollUpdateInstall(target, startedAt) {
+        if (installTimerRef.current) window.clearTimeout(installTimerRef.current)
+        installTimerRef.current = window.setTimeout(function () {
+          installTimerRef.current = null
+          var expired = Date.now() - startedAt >= 90000
+          requestSettings('GET').then(function (body) {
+            if (body.plugin && body.plugin.version === target) { finishUpdateInstall(target); return true }
+            return requestJson(UPDATE_STATUS_URL, 'GET').then(function (payload) {
+              var install = payload.install || {}
+              if (install.status === 'installed') { finishUpdateInstall(target); return true }
+              if (install.status === 'failed') { failUpdateInstall('安装新版本失败：' + (install.error || '未知错误'), target); return true }
+              if (expired) { failUpdateInstall('安装仍在进行，请稍候刷新页面查看版本。', target); return true }
+              pollUpdateInstall(target, startedAt)
+              return true
+            })
+          }).catch(function () {
+            if (expired) { failUpdateInstall('安装请求已中断，请刷新页面确认当前版本。', target); return }
+            pollUpdateInstall(target, startedAt)
+          })
+        }, 800)
+      }
+
+      function runUpdateInstall() {
+        if (checkingUpdate || installingVersion || !updateInfo || updateInfo.status !== 'update-available' || !updateInfo.latestVersion) return
+        var target = updateInfo.latestVersion
+        setInstallingVersion(target)
+        setUpdateInfo({ status: 'installing', latestVersion: target, releaseUrl: updateInfo.releaseUrl })
+        requestJson(UPDATE_INSTALL_URL, 'POST', { version: target }).then(function (result) {
+          if (result.status === 'installed') { finishUpdateInstall(target); return }
+          if (result.status === 'failed') { failUpdateInstall('安装新版本失败：' + (result.error || '未知错误'), target); return }
+          pollUpdateInstall(target, Date.now())
+        }).catch(function (err) {
+          failUpdateInstall('安装新版本失败：' + describeError(err), target)
+        })
       }
 
       function pickDefaultDirectory() {
@@ -1851,10 +1918,11 @@ window.__ModuleLoader__.load({
       var updateMessage = null
       if (updateInfo) {
         if (updateInfo.status === 'update-available' && updateInfo.latestVersion) {
-          updateMessage = h('div', { className: 'steward-fd-update-msg is-update', role: 'status' },
-            '发现新版本 v' + updateInfo.latestVersion + ' · ',
-            h('a', { href: updateInfo.releaseUrl || REPOSITORY_URL + '/releases', target: '_blank', rel: 'noopener noreferrer' }, '查看更新')
-          )
+          updateMessage = h('div', { className: 'steward-fd-update-msg is-update', role: 'status' }, '发现新版本 v' + updateInfo.latestVersion)
+        } else if (updateInfo.status === 'installing') {
+          updateMessage = h('div', { className: 'steward-fd-update-msg is-update', role: 'status' }, '正在下载并安装 v' + (installingVersion || updateInfo.latestVersion || '') + '，请稍候…')
+        } else if (updateInfo.status === 'installed') {
+          updateMessage = h('div', { className: 'steward-fd-update-msg is-ok', role: 'status' }, '新版本 v' + updateInfo.latestVersion + ' 安装完成，正在刷新界面…')
         } else if (updateInfo.status === 'up-to-date') {
           updateMessage = h('div', { className: 'steward-fd-update-msg is-ok', role: 'status' }, '已是最新版本')
         } else if (updateInfo.status === 'unpublished') {
@@ -1863,6 +1931,13 @@ window.__ModuleLoader__.load({
           updateMessage = h('div', { className: 'steward-fd-update-msg is-error', role: 'alert' }, updateInfo.error || '检查更新失败，请稍后重试')
         }
       }
+      var updateAvailable = Boolean(updateInfo && updateInfo.status === 'update-available' && updateInfo.latestVersion)
+      var updateInstalled = Boolean(updateInfo && updateInfo.status === 'installed')
+      var installingNow = Boolean(installingVersion) || Boolean(updateInfo && updateInfo.status === 'installing')
+      var updateButtonLabel = updateInstalled
+        ? '已安装'
+        : (installingNow ? '正在安装 v' + (installingVersion || updateInfo.latestVersion || '') + '…'
+          : (checkingUpdate ? '检查更新中…' : (updateAvailable ? '安装新版本' : '检测更新')))
 
       return h('div', { className: 'steward-fd-page ' + (darkTheme ? 'steward-page-dark' : 'steward-page-light'), 'data-steward-settings-page': '1' },
         h('style', null, settingsCss),
@@ -1894,12 +1969,15 @@ window.__ModuleLoader__.load({
             h('div', { className: 'steward-fd-nav-foot', role: 'group', 'aria-label': '版本与更新' },
               h('div', { className: 'steward-fd-nav-foot-row' },
                 h('span', { className: 'steward-fd-version', title: '当前版本' }, 'v' + (pluginVersion || '0.1.1')),
-                h('a', { className: 'steward-fd-github', href: REPOSITORY_URL, target: '_blank', rel: 'noopener noreferrer', 'aria-label': '在 GitHub 打开 dsh-dl-steward', title: REPOSITORY_URL },
-                  h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, h('path', { d: 'M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12' })),
-                  'GitHub'
+                h('div', { className: 'steward-fd-nav-links' },
+                  h('a', { className: 'steward-fd-star', href: REPOSITORY_URL, target: '_blank', rel: 'noopener noreferrer', 'aria-label': '在 GitHub 给作者加星标', title: '在 GitHub 上给 dsh-dl-steward 加星标' }, '给作者加⭐'),
+                  h('a', { className: 'steward-fd-github', href: REPOSITORY_URL, target: '_blank', rel: 'noopener noreferrer', 'aria-label': '在 GitHub 打开 dsh-dl-steward', title: REPOSITORY_URL },
+                    h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, h('path', { d: 'M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12' })),
+                    'GitHub'
+                  )
                 )
               ),
-              h('button', { type: 'button', className: 'steward-fd-update-btn', disabled: checkingUpdate, onClick: runUpdateCheck }, checkingUpdate ? '检查更新中…' : '检测更新'),
+              h('button', { type: 'button', className: 'steward-fd-update-btn' + (updateAvailable ? ' is-install' : ''), disabled: checkingUpdate || installingNow || updateInstalled, onClick: updateAvailable ? runUpdateInstall : runUpdateCheck }, updateButtonLabel),
               updateMessage
             )
           ),

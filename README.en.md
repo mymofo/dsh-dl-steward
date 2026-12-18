@@ -2,7 +2,7 @@
 
 **[English](README.en.md) · [简体中文](README.md)**
 
-![npm version: v0.2.0](https://img.shields.io/badge/npm-v0.3.0-blue?style=plastic) ![npm downloads: 0/month](https://img.shields.io/badge/downloads-0%2Fmonth-brightgreen?style=plastic) ![GitHub stars: 0](https://img.shields.io/badge/stars-0-blue?style=plastic) ![License: MIT](https://img.shields.io/badge/license-MIT-brightgreen?style=plastic)
+![npm version: v0.3.1](https://img.shields.io/badge/npm-v0.3.1-blue?style=plastic) ![npm downloads: 0/month](https://img.shields.io/badge/downloads-0%2Fmonth-brightgreen?style=plastic) ![GitHub stars: 0](https://img.shields.io/badge/stars-0-blue?style=plastic) ![License: MIT](https://img.shields.io/badge/license-MIT-brightgreen?style=plastic)
 
 ![dsh-dl-steward icon: three task cards stacked regularly toward the upper right on a violet-blue gradient, with a dark download arrow on the ice-white front card](assets/icon-180.png)
 
@@ -10,9 +10,9 @@
 
 `dsh-dl-steward` (下载管家, “Download Steward”) is an HTTP(S) download takeover plugin for DeepSeek Harness. It routes download links from AI agents through `steward_download`, bringing resumable transfers, integrity checks, source failover, and progress controls together beside the conversation.
 
-Requirements: DSH `0.3.x` · Node.js ≥ 20 · Version `0.3.0` · MIT
+Requirements: DSH `0.3.x` · Node.js ≥ 20 · Version `0.3.1` · MIT
 
-> Release status: the GitHub source, v0.1.x, v0.2.0 and v0.3.0 releases, and npm package `dsh-dl-steward@0.3.0` are published. Marketplace inclusion is reviewed by [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin).
+> Release status: the GitHub source, v0.1.x, v0.2.0, v0.3.0 and v0.3.1 releases, and npm package `dsh-dl-steward@0.3.1` are published. Marketplace inclusion is reviewed by [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin).
 
 ## Screenshots
 
@@ -33,13 +33,14 @@ The task strip offers search by file/status/origin, status filters, pause/resume
 - **Broader takeover surface**: DSH plugin-manager tarballs and registry dependencies, Desktop file-save bridge, GHD-compatible broker (`ghdDownload`, e.g. DrawAI), host global `fetch` direct GETs, and uv toolchain downloads.
 - **Observable and governable**: task center 2.0, redacted diagnostic bundles, orphan `.steward.part` scanning and age-based cleanup, plus a public `stewardDownloadSdk` service for other plugins.
 - **Agent-native control plane (0.2.0)**: one-shot wakeups when background tasks complete, fail, or need a new source; a one-line global summary; per-round speed receipts; read-only `doctor` and bounded `probe`; and an append-only local audit ledger that never stores URLs or headers.
+- **One-click in-app update (0.3.1)**: when a newer release is found, the footer button becomes **Install new version**. The host rechecks the trusted update source, installs only the fixed `dsh-dl-steward@<latest>` package, prevents duplicate installs, reports progress, and refreshes the UI when finished. A **Star the author** link now sits beside GitHub in the footer.
 
 ## Install and use
 
-Install from npm (current release `@0.3.0`):
+Install from npm (current release `@0.3.1`):
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.3.0
+dsh plugin --profile desktop add dsh-dl-steward@0.3.1
 ```
 
 You can also clone the GitHub source and link it into a local profile:

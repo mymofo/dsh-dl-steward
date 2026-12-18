@@ -26,7 +26,7 @@ import { installPluginDownloadBroker } from './lib/plugin-download-broker.js'
 import { installHostFetchTakeover } from './lib/host-fetch-takeover.js'
 import { resolveOpenTarget, openWithDefaultApp } from './lib/open-target.js'
 import { createStewardSdk } from './lib/sdk.js'
-import { checkForUpdate, UPDATE_REPOSITORY_URL } from './lib/update-check.js'
+import { checkForUpdate, UPDATE_REPOSITORY_URL, createUpdateService } from './lib/update-check.js'
 import { AgentWakeup, buildTaskSummary } from './lib/agent-wakeup.js'
 import { formatSpeedReceipt } from './lib/explain.js'
 import { runDoctor, formatDoctor, probeUrl, formatProbe } from './lib/operations.js'
@@ -389,6 +389,8 @@ const TASKS_ACTION_ROUTE = '/dl-steward/tasks/action'
 const SETTINGS_ROUTE = '/dl-steward/settings'
 const OPEN_ROUTE = '/dl-steward/open'
 const UPDATE_CHECK_ROUTE = '/dl-steward/update-check'
+const UPDATE_INSTALL_ROUTE = '/dl-steward/update/install'
+const UPDATE_STATUS_ROUTE = '/dl-steward/update/status'
 const FINISHED_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled'])
 
 function sendJson(res, status, payload) {
@@ -643,14 +645,42 @@ export function createTasksHandler(manager, options = {}) {
     if (pathname === UPDATE_CHECK_ROUTE) {
       if (method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
       try {
+        const service = options.updateService || manager.__stewardUpdateService
+        if (service) {
+          sendJson(res, 200, await service.check())
+          return
+        }
         const checker = typeof options.checkUpdate === 'function' ? options.checkUpdate : checkForUpdate
         const result = await checker({ currentVersion: PACKAGE_VERSION, repositoryUrl: UPDATE_REPOSITORY_URL })
-        sendJson(res, 200, result)
+        sendJson(res, 200, Object.assign({}, result, { install: { status: 'idle', currentVersion: PACKAGE_VERSION, targetVersion: null, error: '' } }))
       } catch (error) {
         sendJson(res, 200, {
           ok: false, error: errorMessage(error), errorCode: error && error.code ? error.code : 'STEWARD_UPDATE_CHECK_FAILED',
           currentVersion: PACKAGE_VERSION, repositoryUrl: UPDATE_REPOSITORY_URL,
         })
+      }
+      return
+    }
+
+    if (pathname === UPDATE_STATUS_ROUTE) {
+      if (method !== 'GET') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
+      const service = options.updateService || manager.__stewardUpdateService
+      sendJson(res, 200, { ok: true, install: service ? service.snapshot() : { status: 'idle', currentVersion: PACKAGE_VERSION, targetVersion: null, error: '' } })
+      return
+    }
+
+    if (pathname === UPDATE_INSTALL_ROUTE) {
+      if (method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return }
+      if (rejectMutation(req, res)) return
+      const service = options.updateService || manager.__stewardUpdateService
+      if (!service) { sendJson(res, 503, { ok: false, error: '自动安装服务尚未就绪，请稍后重试', errorCode: 'STEWARD_UPDATE_INSTALL_UNAVAILABLE' }); return }
+      const body = await readJsonBody(req)
+      if (body.ok !== true) { sendJson(res, 400, { ok: false, error: body.error, errorCode: 'STEWARD_INVALID_JSON' }); return }
+      try {
+        const install = await service.beginInstall(body.value || {})
+        sendJson(res, 200, Object.assign({ ok: true }, install))
+      } catch (error) {
+        sendFailure(res, error && error.statusCode ? error.statusCode : 409, error, 'STEWARD_UPDATE_INSTALL_FAILED')
       }
       return
     }
@@ -780,10 +810,13 @@ export function apply(ctx) {
         scope.effect(() => {
           const pluginManager = scope.pluginManager || (typeof scope.get === 'function' ? scope.get('pluginManager') : null)
           manager.__stewardInspectGhd = () => inspectGhdPlugin(pluginManager)
+          const updateService = createUpdateService({ currentVersion: PACKAGE_VERSION, pluginManager })
+          manager.__stewardUpdateService = updateService
           const bridge = wrapPluginManager(pluginManager, manager)
           return () => {
             bridge.dispose()
             if (typeof manager.__stewardInspectGhd === 'function') manager.__stewardInspectGhd = null
+            if (manager.__stewardUpdateService === updateService) manager.__stewardUpdateService = null
           }
         }, 'dl-steward: plugin manager install bridge')
       })
