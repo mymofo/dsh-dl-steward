@@ -23,7 +23,8 @@
 
 ## 发布流程（0.3.6 实际采用）
 
-1. **GitHub**：在 DSH 中验证 GitHub 工作台状态为已登录且 token 有效；通过其 `POST /github-desk/push` 提交 `mymofo/dsh-dl-steward` 的 `main`。返回 `ok:true, complete:true, remoteChanged:true` 后记录 commit SHA。工作台使用 Git Data API 生成远端提交，不经本机 `git push`；不要强推或覆盖他人提交。必要时在本地 `git fetch origin main` 对齐引用，但保留工作树改动核对。
+1. **GitHub**：在 DSH 中验证 GitHub 工作台状态为已登录且 token 有效；通过其 `POST /github-desk/push` 提交 `mymofo/dsh-dl-steward` 的 `main`。返回 `ok:true, complete:true, remoteChanged:true` 后记录 commit SHA。工作台使用 Git Data API 生成远端提交，不经本机 `git push`；不要强推或覆盖他人提交。
+   - **注意上传语义**：工作台以远端最新 tree 为 `base_tree` 新增或覆盖同名文件，**不删除**本地已删除但远端仍存在的文件。0.3.6 从工作树删去 `.local` 两个旧开发备份后，工作台提交仍继承了它们；随后用 GitHub Git Data API 创建显式删除这两个路径的提交并快进 `main`，再 `git fetch origin main` 核对最终 tree 与本地发布提交一致。以后发布前先列出 `git status --ignored`；有历史误传文件时，用 GitHub API 显式删除，不要只在本地删除后就宣称 GitHub 已同步。
 2. **npm**：从同一最终工作树 `npm.cmd pack --pack-destination <仓库外备件目录>`，记录本地 SHA-256/SHA-512；在用户已授权发布该版本的前提下 `npm.cmd publish <tarball> --access public`。
 3. **发布后核对**：
    - `npm.cmd view dsh-dl-steward dist-tags version` 的 `latest` 与 `0.3.6` 一致；`npm.cmd view dsh-dl-steward@0.3.6 dist.integrity dist.shasum` 与本地 tarball 计算值一致。
