@@ -1,8 +1,11 @@
 import { listenSafe } from './helpers/safe-listen.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import http from 'node:http'
 import { defaultFetchJson, resolveRegistryTarball } from '../lib/plugin-manager-bridge.js'
+
+const integrity = 'sha512-' + crypto.createHash('sha512').update('steward-metadata-fixture').digest('base64')
 
 async function withServer(t, handler) {
   const server = http.createServer(handler)
@@ -62,7 +65,7 @@ test('official npm package resolution offers the public mirror as metadata fallb
         seen = { url, options }
         return {
           'dist-tags': { latest: '1.9.119' },
-          versions: { '1.9.119': { version: '1.9.119', dist: { tarball: 'https://registry.npmmirror.com/dsh-cost-meter/-/dsh-cost-meter-1.9.119.tgz' } } },
+          versions: { '1.9.119': { version: '1.9.119', dist: { tarball: 'https://registry.npmmirror.com/dsh-cost-meter/-/dsh-cost-meter-1.9.119.tgz', integrity } } },
         }
       },
     }
@@ -71,6 +74,7 @@ test('official npm package resolution offers the public mirror as metadata fallb
   assert.deepEqual(seen.options.fallbackUrls, ['https://registry.npmmirror.com/dsh-cost-meter'])
   assert.equal(resolved.version, '1.9.119')
   assert.equal(resolved.url, 'https://registry.npmmirror.com/dsh-cost-meter/-/dsh-cost-meter-1.9.119.tgz')
+  assert.equal(resolved.integrity.algorithm, 'sha512')
 })
 
 test('private registry package resolution never offers the public npm mirror', async () => {
@@ -82,7 +86,7 @@ test('private registry package resolution never offers the public npm mirror', a
         seen = { url, options }
         return {
           'dist-tags': { latest: '1.0.0' },
-          versions: { '1.0.0': { version: '1.0.0', dist: { tarball: 'https://npm.corp.example/@corp/private-plugin/-/private-plugin-1.0.0.tgz' } } },
+          versions: { '1.0.0': { version: '1.0.0', dist: { tarball: 'https://npm.corp.example/@corp/private-plugin/-/private-plugin-1.0.0.tgz', integrity } } },
         }
       },
     },

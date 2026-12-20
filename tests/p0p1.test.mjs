@@ -495,7 +495,11 @@ test('integrity: a short HTTP 206 never becomes completed or gets renamed to the
     assert.equal(current.verified, false)
     assert.equal(fs.existsSync(path.join(root, 'downloads', 'short.bin')), false)
     const cancelled = await manager.cancel(task.id)
-    assert.equal(cancelled.status, 'cancelled')
+    // v0.4.0 REL-02: an exhausted short-206/aborted response is terminal
+    // `failed` (not waiting_network), and cancel is an idempotent no-op for
+    // already-terminal tasks. If the implementation paused for a retry window,
+    // cancel must still retire it as cancelled.
+    assert.equal(cancelled.status, current.status === 'failed' ? 'failed' : 'cancelled')
   } finally { manager.dispose(); await srv.close() }
 })
 

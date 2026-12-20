@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { wrapPluginManager } from '../lib/plugin-manager-bridge.js'
+
+const fixtureIntegrity = 'sha512-' + crypto.createHash('sha512').update('package fixture').digest('base64')
 
 class FakePluginManager {
   constructor() { this.installed = [] }
@@ -20,7 +23,7 @@ function installOptions(manager, cacheDir, used) {
     timeoutMs: 30000,
     fetchJson: async () => ({
       'dist-tags': { latest: '1.2.3' },
-      versions: { '1.2.3': { version: '1.2.3', dist: { tarball: 'https://registry.npmjs.org/demo/-/demo-1.2.3.tgz' } } },
+      versions: { '1.2.3': { version: '1.2.3', dist: { tarball: 'https://registry.npmjs.org/demo/-/demo-1.2.3.tgz', integrity: fixtureIntegrity } } },
     }),
     download: async (received, request) => {
       used.push({ manager: received.name, url: request.url })
@@ -90,7 +93,13 @@ test('plugin bridge recovers the prototype installer from a legacy wrapper witho
   pm.installBundle = legacy
   const used = []
   const manager = { name: 'fresh-scope', disposed: false }
-  const scope = wrapPluginManager(pm, manager, installOptions(manager, cache, used))
+  const legacyOpts = installOptions(manager, cache, used)
+  legacyOpts.download = async (received, request) => {
+    used.push({ manager: received.name, url: request.url })
+    if (received.disposed) throw new Error('下载服务已停止')
+    return cached
+  }
+  const scope = wrapPluginManager(pm, manager, legacyOpts)
   assert.equal(scope.wrapped, true)
   assert.notEqual(pm.installBundle, legacy)
   const result = await pm.installBundle('demo@1.2.3')

@@ -64,7 +64,10 @@ test('other plugin install path: npm spec through a wrapped pluginManager is dow
         versions: {
           '1.2.3': {
             version: '1.2.3',
-            dist: { tarball: `http://127.0.0.1:${port}${tarballPath}` },
+            dist: {
+              tarball: `http://127.0.0.1:${port}${tarballPath}`,
+              integrity: 'sha512-' + crypto.createHash('sha512').update(payload).digest('base64'),
+            },
           },
         },
       }
@@ -73,7 +76,10 @@ test('other plugin install path: npm spec through a wrapped pluginManager is dow
   t.after(() => bridge.dispose())
 
   const result = await pluginManager.installBundle('tiny-steward-probe@1.2.3', { requestId: 'other-plugin-test' })
-  const expected = path.join(cacheDir, 'tiny-steward-probe-1.2.3.tgz')
+  const expected = result.stewardTakeover.localPath
+  assert.equal(path.dirname(expected), cacheDir)
+  assert.ok(path.basename(expected).endsWith('.tgz'))
+  assert.notEqual(path.basename(expected), 'tiny-steward-probe-1.2.3.tgz', 'cache file name is content-addressed, not a bare basename')
   assert.equal(metadataUrl, 'https://registry.npmjs.org/tiny-steward-probe')
   assert.equal(originalCalls.length, 1)
   assert.equal(originalCalls[0].spec, expected, 'original installer must receive the Steward-cached local tarball')
@@ -176,7 +182,7 @@ test('DSH desktop file-save bridge: remote URL uses Steward; loopback/local stay
     dialog: { async showSaveDialog() { return { canceled: false, filePath: savePath } } },
     BrowserWindow: { fromWebContents() { return {} } },
   }
-  const installed = installDesktopTakeover(electron, manager, { waitMs: 30000 })
+  const installed = installDesktopTakeover(electron, manager, { waitMs: 30000, isTrustedSender: () => true })
   t.after(() => installed.dispose())
   assert.equal(installed.installed, true)
   const handler = handlers.get(FILE_SAVE_CHANNEL)
@@ -186,11 +192,13 @@ test('DSH desktop file-save bridge: remote URL uses Steward; loopback/local stay
   assert.equal(remote.status, 'saved')
   assert.deepEqual(requests.map((item) => item.url), ['https://example.com/file.zip'])
   assert.equal(requests[0].options.name, 'file.zip')
+  assert.equal(requests[0].options.conflict, 'keepBoth')
 
   const saveAs = await handler({ sender: {} }, { url: 'https://example.com/file2.zip', name: 'file2.zip', mode: 'saveAs' })
   assert.equal(saveAs.status, 'saved')
   assert.equal(requests[1].options.name, 'renamed.bin')
   assert.equal(requests[1].options.folder, path.dirname(savePath))
+  assert.equal(requests[1].options.conflict, 'overwrite')
 
   const local = await handler({ sender: {} }, { url: 'blob:https://example.com/abc', name: 'local.bin' })
   assert.deepEqual(local, { original: { url: 'blob:https://example.com/abc', name: 'local.bin' } })

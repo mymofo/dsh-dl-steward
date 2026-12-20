@@ -9,6 +9,8 @@ import path from 'node:path'
 import { DownloadManager } from '../lib/downloader.js'
 import { wrapPluginManager } from '../lib/plugin-manager-bridge.js'
 
+const sri = (algorithm, payload) => `${algorithm}-${crypto.createHash(algorithm).update(payload).digest('base64')}`
+
 test('plugin download takeover simulation: five install specs are downloaded by Steward before the original installer', async (t) => {
   const base = await fsp.mkdtemp(path.join(os.tmpdir(), 'steward-plugin-sim-'))
   const downloads = path.join(base, 'Downloads')
@@ -74,7 +76,7 @@ test('plugin download takeover simulation: five install specs are downloaded by 
       const name = decodeURIComponent(new URL(url).pathname.slice(1))
       const item = byName.get(name)
       assert.ok(item, 'unexpected metadata lookup: ' + url)
-      const versions = { [item.version]: { version: item.version, dist: { tarball: `http://127.0.0.1:${port}${item.tarballPath}` } } }
+      const versions = { [item.version]: { version: item.version, dist: { tarball: `http://127.0.0.1:${port}${item.tarballPath}`, integrity: sri('sha512', item.payload) } } }
       return {
         name,
         'dist-tags': { latest: item.version, stable: item.version },
@@ -87,12 +89,17 @@ test('plugin download takeover simulation: five install specs are downloaded by 
   const evidence = []
   for (let index = 0; index < cases.length; index++) {
     const item = cases[index]
-    const result = await pluginManager.installBundle(item.requested, { requestId: 'plugin-takeover-simulation-' + (index + 1) })
+    const installOptions = { requestId: 'plugin-takeover-simulation-' + (index + 1) }
+    if (item.direct) installOptions.integrity = sri('sha512', item.payload)
+    const result = await pluginManager.installBundle(item.requested, installOptions)
     const task = manager.list().at(-1)
-    const expectedPath = path.join(cacheDir, path.basename(item.tarballPath))
+    const expectedPath = result.stewardTakeover.localPath
     assert.equal(result.ok, true)
     assert.equal(result.stewardTakeover.original, item.requested)
     assert.equal(result.stewardTakeover.localPath, expectedPath)
+    assert.equal(path.dirname(expectedPath), cacheDir)
+    assert.notEqual(path.basename(expectedPath), path.basename(item.tarballPath), 'cache name must be a content-addressed, collision-free key')
+    assert.ok(path.basename(expectedPath).endsWith('.tgz'))
     assert.equal(originalCalls.at(-1).spec, expectedPath, 'original installer must receive Steward cache path')
     assert.equal(originalCalls.at(-1).options.requestId, 'plugin-takeover-simulation-' + (index + 1))
     assert.equal(task.status, 'completed')

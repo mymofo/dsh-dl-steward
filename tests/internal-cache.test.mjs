@@ -53,8 +53,11 @@ test('plugin install bridge: only its own cache is authorized outside user allow
   }
   const bridge = wrapPluginManager(pluginManager, manager, { cacheDir, registryBridge: false })
   t.after(() => bridge.dispose())
-  const result = await pluginManager.installBundle(packageUrl, {})
-  const expected = path.join(cacheDir, 'dsh-github-desk-0.2.1.tgz')
+  const result = await pluginManager.installBundle(packageUrl, { integrity: 'sha512-' + crypto.createHash('sha512').update(payload).digest('base64') })
+  const expected = result.stewardTakeover.localPath
+  assert.equal(path.dirname(expected), cacheDir)
+  assert.ok(path.basename(expected).endsWith('.tgz'))
+  assert.notEqual(path.basename(expected), 'dsh-github-desk-0.2.1.tgz', 'cache names are content-addressed keys')
   assert.equal(originalInstalledSpec, expected)
   assert.equal(result.stewardTakeover.localPath, expected)
   assert.deepEqual(fs.readFileSync(expected), payload)

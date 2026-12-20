@@ -171,6 +171,14 @@ window.__ModuleLoader__.load({
       if (body && typeof body.csrfToken === 'string' && body.csrfToken !== '') csrfToken = body.csrfToken
     }
 
+    // Distinguishes "could not reach the local steward service" from an
+    // HTTP-level rejection: only the former makes the header status offline.
+    function isTransportError(error) {
+      var text = error && typeof error === 'object' && error.message ? String(error.message) : String(error == null ? '' : error)
+      var name = error && typeof error === 'object' && error.name ? String(error.name) : ''
+      return name === 'AbortError' || name === 'TimeoutError' || /Failed to fetch|NetworkError|Load failed|fetch failed|aborted|timed out|timeout/i.test(text)
+    }
+
     function apiError(result) {
       var body = result && result.body ? result.body : {}
       var error = new Error(body.error || ('服务返回 HTTP ' + (result && result.res ? result.res.status : '?')))
@@ -187,30 +195,50 @@ window.__ModuleLoader__.load({
     function useTaskFeed() {
       var [state, setState] = React.useState({ tasks: [], loaded: false, version: '' })
       var [notice, setNotice] = React.useState('')
+      // Persistent problem reports: unlike the transient notice flash, these
+      // stay visible until dismissed, superseded by a success, or retried.
+      var [problem, setProblem] = React.useState(null)
       var noticeTimer = React.useRef(null)
       var feedSeq = React.useRef(0)
       var appliedSeq = React.useRef(0)
       var refreshNow = React.useRef(null)
+      var aliveRef = React.useRef(true)
 
       function flash(message) {
+        if (!aliveRef.current) return
         setNotice(message)
         if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
         noticeTimer.current = window.setTimeout(function () {
           noticeTimer.current = null
-          setNotice('')
+          if (aliveRef.current) setNotice('')
         }, ERROR_NOTICE_MS)
       }
 
       React.useEffect(function () {
+        aliveRef.current = true
         return function () {
+          aliveRef.current = false
           if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+          noticeTimer.current = null
         }
       }, [])
+
+      function dismissProblem() {
+        if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+        noticeTimer.current = null
+        setNotice('')
+        setProblem(null)
+      }
+
+      function refresh() {
+        if (refreshNow.current) refreshNow.current()
+      }
 
       React.useEffect(function () {
         var alive = true
         var timer = null
         var busy = false
+        var queued = false
 
         function schedule(ms) {
           if (!alive) return
@@ -221,8 +249,10 @@ window.__ModuleLoader__.load({
         function tick() {
           if (!alive) return
           if (typeof document !== 'undefined' && document.visibilityState === 'hidden') { schedule(IDLE_POLL_MS); return }
-          if (busy) return
+          if (busy) { queued = true; return }
+          if (timer) { window.clearTimeout(timer); timer = null }
           busy = true
+          queued = false
           var controller = typeof AbortController === 'function' ? new AbortController() : null
           var guard = window.setTimeout(function () { if (controller) { try { controller.abort() } catch (error) { /* ignore */ } } }, REQUEST_TIMEOUT_MS)
           var seq = ++feedSeq.current
@@ -242,17 +272,23 @@ window.__ModuleLoader__.load({
                   return { tasks: tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '' }
                 })
               }
+              // A successful poll clears a load problem only; an operation
+              // failure stays on screen until the user resolves or dismisses it.
+              setProblem(function (prev) { return prev && prev.kind === 'load' ? null : prev })
               return tasks.some(function (task) { return RUNNING_STATUS[task.status] === true })
             })
             .catch(function (error) {
               if (!alive) return false
-              flash(describeError(error))
+              var message = describeError(error)
+              flash(message)
+              setProblem(function (prev) { return prev && prev.kind === 'action' ? prev : { kind: 'load', message: message } })
               return null
             })
             .then(function (isRunning) {
               window.clearTimeout(guard)
               busy = false
               if (!alive) return
+              if (queued) { queued = false; tick(); return }
               schedule(isRunning === null ? FAIL_POLL_MS : (isRunning ? POLL_MS : IDLE_POLL_MS))
             })
         }
@@ -260,7 +296,13 @@ window.__ModuleLoader__.load({
         function onVisibility() {
           if (typeof document !== 'undefined' && document.visibilityState === 'visible') schedule(30)
         }
-        refreshNow.current = function () { schedule(0) }
+        // User-initiated retry / post-action reconciliation runs now instead of
+        // waiting on a zero-delay timer (which hidden or background tabs throttle).
+        refreshNow.current = function () {
+          if (!alive) return
+          if (busy) { queued = true; return }
+          tick()
+        }
         if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
         tick()
         return function () {
@@ -298,17 +340,22 @@ window.__ModuleLoader__.load({
                 })
               }
             }
+            if (aliveRef.current) setProblem(null)
             if (refreshNow.current) refreshNow.current()
             return result.body
           })
           .catch(function (error) {
             window.clearTimeout(guard)
-            flash(describeError(error))
+            if (aliveRef.current) {
+              var message = describeError(error)
+              flash(message)
+              setProblem({ kind: 'action', message: message })
+            }
             throw error
           })
       }
 
-      return { state: state, notice: notice, flash: flash, act: act }
+      return { state: state, notice: notice, problem: problem, flash: flash, act: act, refresh: refresh, dismissProblem: dismissProblem }
     }
 
     // 顶栏圆环：无任务时是灰色空环；有未结束任务时用主题色弧线，旁边的整数百分比显示总体进度。
@@ -507,6 +554,16 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-clear:hover{color:var(--steward-red);background:transparent;border-color:transparent}
 .steward-fd-pill .steward-fd-clear:disabled{opacity:.45;cursor:not-allowed;background:transparent;color:var(--steward-muted);border-color:transparent}
 .steward-fd-pill .steward-fd-clear:focus-visible, .steward-fd-pill .steward-fd-btn:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:1px}
+/* F-03/F-04: persistent compact problem strip (never auto-hides; dismiss or success clears it) */
+.steward-fd-pill[data-problem="true"]{border-color:var(--steward-red-border)}
+.steward-fd-pill[data-problem="true"][data-expanded="false"]{border-radius:12px}
+.steward-fd-pill .steward-fd-pill-error{display:flex;align-items:center;gap:6px;flex:0 0 auto;min-width:0;max-width:100%;padding:3px 8px;border-top:1px solid var(--steward-line);color:var(--steward-red);font-size:11px;line-height:1.35}
+.steward-fd-pill[data-expanded="false"] .steward-fd-pill-error{padding:2px 10px 3px;border-top:0}
+.steward-fd-pill .steward-fd-pill-error-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.steward-fd-pill .steward-fd-pill-retry{flex:0 0 auto;height:18px;padding:0 7px;border:1px solid var(--steward-red-border);border-radius:6px;background:var(--steward-red-soft);color:var(--steward-red);font:inherit;font-size:10.5px;font-weight:600;line-height:16px;cursor:pointer;white-space:nowrap}
+.steward-fd-pill .steward-fd-pill-error-x{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:18px;height:18px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--steward-muted);font:inherit;font-size:13px;line-height:1;cursor:pointer}
+.steward-fd-pill .steward-fd-pill-error-x:hover{color:var(--steward-red)}
+.steward-fd-pill .steward-fd-pill-retry:focus-visible,.steward-fd-pill .steward-fd-pill-error-x:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:1px}
 .steward-fd-pill .steward-fd-chevron{display:grid;place-items:center;flex:0 0 auto;width:10px;height:10px;color:var(--steward-muted);transition:transform .18s ease}
 .steward-fd-pill[data-expanded="true"] .steward-fd-chevron{transform:rotate(180deg)}
 .steward-fd-pill .steward-fd-body{display:flex;flex-direction:column;align-self:stretch;min-width:0;border-top:1px solid var(--steward-line)}
@@ -942,7 +999,13 @@ window.__ModuleLoader__.load({
       function toggleMore() { setMore(function (open) { return !open }) }
       React.useEffect(function () {
         if (!moreOpen) return
-        if (panelRef.current) { var first = panelRef.current.querySelector('button'); if (first) first.focus() }
+        if (panelRef.current) {
+          // Busy/terminal rows can disable every action; never park focus on a
+          // disabled control. Fall back to the panel itself (tabIndex=-1).
+          var first = panelRef.current.querySelector('button:not(:disabled)')
+          if (first) first.focus()
+          else if (typeof panelRef.current.focus === 'function') panelRef.current.focus()
+        }
         function onKey(event) { if (event.key === 'Escape') { setMore(false); if (moreBtnRef.current) moreBtnRef.current.focus() } }
         document.addEventListener('keydown', onKey)
         return function () { document.removeEventListener('keydown', onKey) }
@@ -1046,7 +1109,7 @@ window.__ModuleLoader__.load({
         if (task.url) panelItems.push(uiButton('p-url', '复制链接', function () { props.onCopy(task.url) }))
         if (task.fileName) panelItems.push(uiButton('p-name', '复制文件名', function () { props.onCopy(task.fileName) }))
         panelItems.push(uiButton('p-remove', '移除记录', function () { props.onAction('remove', task.id) }, { danger: true, listAction: true, busyKey: 'remove:' + task.id, title: '从任务列表移除这条记录（不删除磁盘文件）' }))
-        panel = h('div', { className: 'steward-fd-more', role: 'group', 'aria-label': '更多操作', id: 'steward-fd-more-' + task.id, ref: panelRef }, panelItems)
+        panel = h('div', { className: 'steward-fd-more', role: 'group', 'aria-label': '更多操作', tabIndex: -1, id: 'steward-fd-more-' + task.id, ref: panelRef }, panelItems)
       }
 
       var metaText = parts.join(' · ')
@@ -1161,6 +1224,27 @@ window.__ModuleLoader__.load({
       var [statusFilter, setStatusFilter] = React.useState('all')
       var [confirmDialog, setConfirmDialog] = React.useState(null)
       var scrollRef = React.useRef(null)
+      var pillRef = React.useRef(null)
+      var confirmOpen = confirmDialog !== null
+
+      // F-05: while a confirmation dialog is open the whole main pill
+      // (including its More panel and row buttons) is inert and hidden from
+      // assistive tech. Restore on close and on unmount.
+      React.useEffect(function () {
+        var node = pillRef.current
+        if (!node) return
+        function restore() {
+          try { node.removeAttribute('inert'); node.removeAttribute('aria-hidden') } catch (error) { /* ignore */ }
+          try { node.inert = false } catch (error) { /* ignore */ }
+        }
+        if (confirmOpen) {
+          try { node.setAttribute('inert', ''); node.setAttribute('aria-hidden', 'true') } catch (error) { /* ignore */ }
+          try { node.inert = true } catch (error) { /* ignore */ }
+        } else {
+          restore()
+        }
+        return restore
+      }, [confirmOpen])
 
       React.useEffect(function () {
         var frame = 0
@@ -1304,13 +1388,18 @@ window.__ModuleLoader__.load({
           .then(function () { return fetch(url, { method: 'POST', headers: { Accept: 'application/json', 'x-steward-csrf': csrfToken }, cache: 'no-store', signal: controller ? controller.signal : undefined }) })
           .then(readJsonResponse)
           .then(function (result) {
-            window.clearTimeout(guard)
             rememberSecurity(result.res, result.body)
             if (!result.res.ok || !result.body || result.body.ok !== true) throw apiError(result)
             return true
-          }, function (error) {
-            window.clearTimeout(guard)
+          })
+          // F-02: HTTP errors, body.ok:false and network rejections all land
+          // here, so every failure surfaces through the same visible flash.
+          .catch(function (error) {
             feed.flash(describeError(error))
+          })
+          .then(function () {
+            // Timer guard is always released, including on the error path.
+            window.clearTimeout(guard)
           })
       }
 
@@ -1363,8 +1452,49 @@ window.__ModuleLoader__.load({
       }
 
       var themeClass = dark ? 'steward-fd-dark' : 'steward-fd-light'
+      var problem = feed.problem || null
+      var problemText = problem ? (problem.kind === 'load' ? '下载服务不可用 · ' + problem.message : problem.message) : ''
+      function stop(event) { if (event && event.stopPropagation) event.stopPropagation(); if (event && event.preventDefault) event.preventDefault() }
+      var problemDismiss = problem ? h('button', {
+        type: 'button', className: 'steward-fd-pill-error-x', 'aria-label': '关闭错误提示', title: '关闭错误提示',
+        onClick: function (event) { stop(event); feed.dismissProblem() },
+      }, '×') : null
+      var problemRetry = problem && problem.kind === 'load' ? h('button', {
+        type: 'button', className: 'steward-fd-pill-retry',
+        onClick: function (event) { stop(event); feed.refresh() },
+      }, '重试') : null
+      var problemStrip = problem ? h('div', {
+        className: 'steward-fd-pill-error', role: 'status', 'aria-live': 'polite', title: problemText,
+      },
+        h('span', { className: 'steward-fd-pill-error-text' }, problemText),
+        problemRetry,
+        problemDismiss
+      ) : null
 
       if (tasks.length === 0) {
+        // F-03: a first-load failure must stay visible and actionable even
+        // when the list is empty; only the pristine initial/loading state (and
+        // successful empty polls without a notice) stays hidden.
+        if (problem) {
+          return h('div', {
+            className: 'steward-fd-pill ' + themeClass,
+            'data-expanded': 'false',
+            'data-notice': 'true',
+            'data-problem': 'true',
+            role: 'status', 'aria-live': 'polite',
+            style: Object.assign({
+              backgroundImage: 'linear-gradient(0deg, var(--steward-red-soft), var(--steward-red-soft))',
+            }, composerCardWidth > 0 ? { width: Math.round(composerCardWidth * 0.95) + 'px' } : {}),
+          },
+            h('style', null, css),
+            h('div', { className: 'steward-fd-head', style: { cursor: 'default', background: 'transparent' }, onMouseDown: noFocus },
+              h('span', { className: 'steward-fd-warn-badge', 'aria-hidden': 'true' }, '!'),
+              h('span', { className: 'steward-fd-notice-text', title: problemText }, problemText),
+              problemRetry,
+              problemDismiss
+            )
+          )
+        }
         if (feed.state.loaded !== true || notice === '') return null
         return h('div', {
           className: 'steward-fd-pill ' + themeClass,
@@ -1423,9 +1553,11 @@ window.__ModuleLoader__.load({
       var pendingCount = Object.keys(busy).length
 
       return h(React.Fragment, null, h('div', {
+        ref: pillRef,
         className: 'steward-fd-pill ' + themeClass,
         'data-expanded': expanded ? 'true' : 'false',
         'data-notice': notice !== '' ? 'true' : 'false',
+        'data-problem': problem ? 'true' : 'false',
         style: composerCardWidth > 0 ? { width: Math.round(composerCardWidth * 0.95) + 'px' } : undefined,
         onMouseDown: noFocus,
       },
@@ -1465,6 +1597,7 @@ window.__ModuleLoader__.load({
             : null,
           h('span', { className: 'steward-fd-chevron', 'aria-hidden': 'true' }, h(Chevron))
         ),
+        problemStrip,
         expanded
           ? h('div', { className: 'steward-fd-body', id: 'steward-fd-body' },
               h('div', { className: 'steward-fd-tools', role: 'search' },
@@ -1745,6 +1878,11 @@ window.__ModuleLoader__.load({
 .steward-fd-top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:23px 30px 15px}
 .steward-fd-title{margin:0;font-size:24px;line-height:1.25;font-weight:650;letter-spacing:-.02em}
 .steward-fd-chip{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 12px;border:1px solid var(--steward-page-ok-border);border-radius:999px;background:var(--steward-page-ok-soft);color:var(--steward-page-ok-text);font-size:12px;font-weight:600;white-space:nowrap;flex:0 0 auto}
+.steward-fd-chip[data-status="checking"]{border-color:var(--steward-page-amber-border);background:var(--steward-page-amber-soft);color:var(--steward-page-amber-text)}
+.steward-fd-chip[data-status="checking"] .steward-fd-dot{background:var(--steward-page-amber-text);box-shadow:0 0 0 3px color-mix(in srgb,var(--steward-page-amber-text) 18%,transparent)}
+.steward-fd-chip[data-status="offline"]{border-color:var(--steward-page-err-border);background:var(--steward-page-err-soft);color:var(--steward-page-red)}
+.steward-fd-chip[data-status="offline"] .steward-fd-dot{background:var(--steward-page-red);box-shadow:0 0 0 3px color-mix(in srgb,var(--steward-page-red) 18%,transparent)}
+.steward-fd-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .steward-fd-content{min-height:0;overflow-y:auto;padding:0 30px 14px}
 .steward-fd-content>div{display:flex;flex-direction:column;gap:12px}
 .steward-fd-card{border:1px solid var(--steward-page-border);border-radius:13px;background:var(--steward-page-panel);box-shadow:var(--steward-page-shadow);padding:15px 18px}
@@ -1988,17 +2126,24 @@ window.__ModuleLoader__.load({
     }
 
     function StewardSwitch(props) {
+      // role=switch is a button, so its accessible name/description must be
+      // wired explicitly: aria-label for the name, aria-describedby pointing at
+      // the visible hint (or a visually hidden fallback carrying the tooltip).
+      var switchId = props.id || 'steward-switch'
+      var hintId = switchId + '-hint'
+      var describedBy = hintId + (props.describedBy ? ' ' + props.describedBy : '')
       return h('div', { className: 'steward-fd-switch-row', title: props.tooltip || undefined },
         h('div', { className: 'steward-fd-switch-copy' },
           h('div', { className: 'steward-fd-switch-line' },
             props.leading ? h('span', { className: 'steward-fd-switch-icon', 'aria-hidden': 'true' }, props.leading) : null,
             h('div', { className: 'steward-fd-switch-title' }, props.label)
           ),
-          props.hint ? h('div', { className: 'steward-fd-hint' }, props.hint) : null
+          props.hint ? h('div', { className: 'steward-fd-hint', id: hintId }, props.hint)
+            : h('span', { className: 'steward-fd-sr-only', id: hintId }, props.tooltip || props.label)
         ),
         h('button', {
-          type: 'button', role: 'switch', 'aria-checked': props.checked ? 'true' : 'false',
-          'aria-label': props.ariaLabel || props.label, disabled: props.disabled,
+          id: switchId, type: 'button', role: 'switch', 'aria-checked': props.checked ? 'true' : 'false',
+          'aria-label': props.ariaLabel || props.label, 'aria-describedby': describedBy, disabled: props.disabled,
           className: 'steward-fd-switch' + (props.checked ? ' is-on' : ''),
           onClick: function () { props.onChange(!props.checked) },
         }, h('span', { className: 'steward-fd-knob' }))
@@ -2055,6 +2200,8 @@ window.__ModuleLoader__.load({
       var [saving, setSaving] = React.useState(false)
       var [error, setError] = React.useState('')
       var [notice, setNotice] = React.useState('')
+      // F-06: header online state is driven by real requests, never hard-coded.
+      var [serviceStatus, setServiceStatus] = React.useState('checking')
       var [ghdInfo, setGhdInfo] = React.useState({ available: false, installed: null, enabled: null })
       var [picking, setPicking] = React.useState(false)
       var [sslConfirm, setSslConfirm] = React.useState(false)
@@ -2070,34 +2217,77 @@ window.__ModuleLoader__.load({
       var [checkingUpdate, setCheckingUpdate] = React.useState(false)
       var [installingVersion, setInstallingVersion] = React.useState('')
       var installTimerRef = React.useRef(null)
+      // F-01/F-02: async guards. mountedRef gates every post-await state/timer
+      // write; attemptRef invalidates stale load/save responses.
+      var mountedRef = React.useRef(true)
+      var attemptRef = React.useRef(0)
+      var pageRef = React.useRef(null)
 
       function flash(message) {
+        if (!mountedRef.current) return
         setNotice(message)
         if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
-        noticeTimer.current = window.setTimeout(function () { noticeTimer.current = null; setNotice('') }, 4500)
+        noticeTimer.current = window.setTimeout(function () {
+          noticeTimer.current = null
+          if (mountedRef.current) setNotice('')
+        }, 4500)
       }
 
       function load() {
+        var attempt = ++attemptRef.current
+        function current() { return mountedRef.current && attemptRef.current === attempt }
         setLoading(true)
         setError('')
         setFieldErrors({})
         requestSettings('GET').then(function (body) {
+          if (!current()) return false
+          setServiceStatus('online')
           setGhdInfo(body.ghd || { available: false, installed: null, enabled: null })
           if (body.plugin && typeof body.plugin.version === 'string') setPluginVersion(body.plugin.version)
           var next = body.settings || {}
           setSettings(next)
           setDraft(settingsDraft(next))
           return true
-        }).catch(function (err) { setError(describeError(err)) }).then(function () { setLoading(false) })
+        }).catch(function (err) {
+          if (!current()) return
+          setServiceStatus('offline')
+          setError(describeError(err))
+        }).then(function () { if (current()) setLoading(false) })
       }
 
       React.useEffect(function () {
+        mountedRef.current = true
         load()
         return function () {
+          mountedRef.current = false
+          attemptRef.current++
           if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+          noticeTimer.current = null
           if (installTimerRef.current) window.clearTimeout(installTimerRef.current)
+          installTimerRef.current = null
         }
       }, [])
+
+      // F-05: while the SSL confirmation dialog is open, the settings page
+      // behind it is inert and hidden from assistive tech; closing/unmounting
+      // restores it. The dialog itself is rendered next to (not inside) the
+      // page node so aria-hidden never wraps the focused alertdialog.
+      var sslDialogOpen = sslConfirm
+      React.useEffect(function () {
+        var node = pageRef.current
+        if (!node) return
+        function restore() {
+          try { node.removeAttribute('inert'); node.removeAttribute('aria-hidden') } catch (e) { /* ignore */ }
+          try { node.inert = false } catch (e) { /* ignore */ }
+        }
+        if (sslDialogOpen) {
+          try { node.setAttribute('inert', ''); node.setAttribute('aria-hidden', 'true') } catch (e) { /* ignore */ }
+          try { node.inert = true } catch (e) { /* ignore */ }
+        } else {
+          restore()
+        }
+        return restore
+      }, [sslDialogOpen])
 
       function setField(key, value) {
         setError('')
@@ -2111,7 +2301,9 @@ window.__ModuleLoader__.load({
         window.setTimeout(function () {
           var el = document.getElementById(SETTING_FIELD_IDS[key] || '')
           if (!el) return
-          try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }) } catch (e) { /* ignore */ }
+          var reduceMotion = false
+          try { reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches === true } catch (e) { /* ignore */ }
+          try { el.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' }) } catch (e) { /* ignore */ }
           try { el.focus({ preventScroll: true }) } catch (e) { /* ignore */ }
         }, 40)
       }
@@ -2168,7 +2360,10 @@ window.__ModuleLoader__.load({
         // A greyed switch shown only because GHD is absent is not a user
         // opt-out; do not turn it into an explicit persisted preference.
         if (ghdInfo && ghdInfo.available === true && ghdInfo.installed === false) delete patch.disableGhd
+        var saveAttempt = attemptRef.current
         requestSettings('POST', { patch: patch }).then(function (body) {
+          if (!mountedRef.current || attemptRef.current !== saveAttempt) return false
+          setServiceStatus('online')
           setGhdInfo(body.ghd || { available: false, installed: null, enabled: null })
           if (body.plugin && typeof body.plugin.version === 'string') setPluginVersion(body.plugin.version)
           var next = body.settings || {}
@@ -2177,10 +2372,12 @@ window.__ModuleLoader__.load({
           flash('已保存，新任务将使用此配置')
           return true
         }).catch(function (err) {
+          if (!mountedRef.current || attemptRef.current !== saveAttempt) return
+          if (isTransportError(err)) setServiceStatus('offline')
           var message = describeError(err)
           var field = fieldForSettingsError(message)
           if (field) { showFieldErrors(Object.assign({}, fieldErrors, { [field]: message })) } else setError(message)
-        }).then(function () { setSaving(false) })
+        }).then(function () { if (mountedRef.current && attemptRef.current === saveAttempt) setSaving(false) })
       }
 
       function defaultDraftFor(base) {
@@ -2202,38 +2399,50 @@ window.__ModuleLoader__.load({
         setCheckingUpdate(true)
         setUpdateInfo(null)
         requestJson(UPDATE_CHECK_URL, 'GET').then(function (body) {
+          if (!mountedRef.current) return false
+          setServiceStatus('online')
           setUpdateInfo(body)
           return true
         }).catch(function (err) {
+          if (!mountedRef.current) return
+          setServiceStatus('offline')
           setUpdateInfo({ status: 'error', error: describeError(err) })
-        }).then(function () { setCheckingUpdate(false) })
+        }).then(function () { if (mountedRef.current) setCheckingUpdate(false) })
       }
 
       function failUpdateInstall(message, target) {
+        if (!mountedRef.current) return
         setInstallingVersion('')
         setUpdateInfo({ status: 'error', error: message, latestVersion: target || null })
       }
 
       function finishUpdateInstall(target) {
+        if (!mountedRef.current) return
         if (installTimerRef.current) window.clearTimeout(installTimerRef.current)
+        installTimerRef.current = null
         setInstallingVersion('')
         setPluginVersion(target)
         setUpdateInfo({ status: 'installed', latestVersion: target })
         flash('新版本 v' + target + ' 已安装，正在刷新界面…')
         installTimerRef.current = window.setTimeout(function () {
           installTimerRef.current = null
+          if (!mountedRef.current) return
           window.location.reload()
         }, 1100)
       }
 
       function pollUpdateInstall(target, startedAt) {
+        if (!mountedRef.current) return
         if (installTimerRef.current) window.clearTimeout(installTimerRef.current)
         installTimerRef.current = window.setTimeout(function () {
           installTimerRef.current = null
+          if (!mountedRef.current) return
           var expired = Date.now() - startedAt >= 90000
           requestSettings('GET').then(function (body) {
+            if (!mountedRef.current) return false
             if (body.plugin && body.plugin.version === target) { finishUpdateInstall(target); return true }
             return requestJson(UPDATE_STATUS_URL, 'GET').then(function (payload) {
+              if (!mountedRef.current) return false
               var install = payload.install || {}
               if (install.status === 'installed') { finishUpdateInstall(target); return true }
               if (install.status === 'failed') { failUpdateInstall('安装新版本失败：' + (install.error || '未知错误'), target); return true }
@@ -2242,6 +2451,7 @@ window.__ModuleLoader__.load({
               return true
             })
           }).catch(function () {
+            if (!mountedRef.current) return
             if (expired) { failUpdateInstall('安装请求已中断，请刷新页面确认当前版本。', target); return }
             pollUpdateInstall(target, startedAt)
           })
@@ -2254,10 +2464,12 @@ window.__ModuleLoader__.load({
         setInstallingVersion(target)
         setUpdateInfo({ status: 'installing', latestVersion: target, releaseUrl: updateInfo.releaseUrl })
         requestJson(UPDATE_INSTALL_URL, 'POST', { version: target }).then(function (result) {
+          if (!mountedRef.current) return
           if (result.status === 'installed') { finishUpdateInstall(target); return }
           if (result.status === 'failed') { failUpdateInstall('安装新版本失败：' + (result.error || '未知错误'), target); return }
           pollUpdateInstall(target, Date.now())
         }).catch(function (err) {
+          if (!mountedRef.current) return
           failUpdateInstall('安装新版本失败：' + describeError(err), target)
         })
       }
@@ -2268,6 +2480,7 @@ window.__ModuleLoader__.load({
         setError('')
         setNotice('')
         chooseDirectory(pluginContext).then(function (folder) {
+          if (!mountedRef.current) return false
           if (typeof folder === 'string' && folder.trim() !== '') {
             setDraft(function (prev) { return mergePickedDirectory(prev, folder) })
             setFieldErrors(function (prev) {
@@ -2281,8 +2494,9 @@ window.__ModuleLoader__.load({
           }
           return true
         }).catch(function (err) {
+          if (!mountedRef.current) return
           setError(describeError(err))
-        }).then(function () { setPicking(false) })
+        }).then(function () { if (mountedRef.current) setPicking(false) })
       }
 
       function submitLinks() {
@@ -2294,11 +2508,17 @@ window.__ModuleLoader__.load({
         if (urls.length > 32) { setLinkError('一次最多提交 32 条链接'); return }
         setSubmitting(true)
       requestJson(TASKS_URL, 'POST', { urls: urls, clientRequestId: 'ui-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) }).then(function (body) {
+          if (!mountedRef.current) return false
+          setServiceStatus('online')
           var count = body.created || urls.length
           setUrlsText('')
           setLinkMsg('已提交 ' + count + ' 个下载任务，可在会话输入框上方的任务栏查看进度')
           return true
-        }).catch(function (err) { setLinkError(describeError(err)) }).then(function () { setSubmitting(false) })
+        }).catch(function (err) {
+          if (!mountedRef.current) return
+          setServiceStatus('offline')
+          setLinkError(describeError(err))
+        }).then(function () { if (mountedRef.current) setSubmitting(false) })
       }
 
       var disabled = saving || loading
@@ -2387,7 +2607,7 @@ window.__ModuleLoader__.load({
               presetDefs.map(function (item) {
                 var on = preset === item.id
                 return h('button', { key: item.id, type: 'button', disabled: disabled, className: 'steward-fd-preset' + (on ? ' is-active' : ''), 'aria-pressed': on ? 'true' : 'false', onClick: function () { applyPreset(item.id) } },
-                  h('span', { className: 'steward-fd-check' }, '✓'),
+                  h('span', { className: 'steward-fd-check', 'aria-hidden': 'true' }, '✓'),
                   h('div', { className: 'steward-fd-preset-name' }, item.name),
                   h('div', { className: 'steward-fd-preset-desc' }, item.desc),
                   h('div', { className: 'steward-fd-preset-spec' }, item.spec)
@@ -2421,7 +2641,7 @@ window.__ModuleLoader__.load({
                   )
                 ),
                 h('div', { className: 'steward-fd-advanced-divider' },
-                  h(StewardSwitch, { label: '保留服务器修改时间', hint: '完成后用响应头 Last-Modified 设置本地文件修改时间（默认关闭）', checked: draft.preserveLastModified === true, disabled: disabled, onChange: function (v) { setField('preserveLastModified', v) } })
+                  h(StewardSwitch, { id: 'steward-setting-preserveLastModified', label: '保留服务器修改时间', hint: '完成后用响应头 Last-Modified 设置本地文件修改时间（默认关闭）', checked: draft.preserveLastModified === true, disabled: disabled, onChange: function (v) { setField('preserveLastModified', v) } })
                 )
               )
             )
@@ -2468,8 +2688,8 @@ window.__ModuleLoader__.load({
             )
           ),
           h('div', { className: 'steward-fd-card' + (draft.verifySsl === false ? ' steward-fd-ssl-warning' : '') },
-            h(StewardSwitch, { label: '校验 HTTPS 证书', hint: '默认开启。仅在自签证书或本地调试代理场景关闭；关闭会降低连接安全性。', checked: draft.verifySsl !== false, disabled: disabled, onChange: function (v) { if (v === false) setSslConfirm(true); else setField('verifySsl', true) } }),
-            draft.verifySsl === false ? h('div', { className: 'steward-fd-danger-note', role: 'alert' }, h('strong', null, '风险警示：'), '已关闭 HTTPS 证书校验，连接可能被中间人劫持。建议仅在本机调试或可信代理下临时使用。') : null
+            h(StewardSwitch, { id: 'steward-setting-verifySsl', label: '校验 HTTPS 证书', hint: '默认开启。仅在自签证书或本地调试代理场景关闭；关闭会降低连接安全性。', describedBy: draft.verifySsl === false ? 'steward-setting-verifySsl-risk' : undefined, checked: draft.verifySsl !== false, disabled: disabled, onChange: function (v) { if (v === false) setSslConfirm(true); else setField('verifySsl', true) } }),
+            draft.verifySsl === false ? h('div', { className: 'steward-fd-danger-note', role: 'alert', id: 'steward-setting-verifySsl-risk' }, h('strong', null, '风险警示：'), '已关闭 HTTPS 证书校验，连接可能被中间人劫持。建议仅在本机调试或可信代理下临时使用。') : null
           ),
         )
       }
@@ -2498,7 +2718,7 @@ window.__ModuleLoader__.load({
         ]
         return h('div', null,
           h('div', { className: 'steward-fd-card' },
-            h(StewardSwitch, { label: '启动时自动停用 GHD 下载插件', hint: ghdToggleHint, checked: ghdMissing ? false : draft.disableGhd !== false, disabled: ghdToggleDisabled, onChange: function (v) { setField('disableGhd', v) } })
+            h(StewardSwitch, { id: 'steward-setting-disableGhd', label: '启动时自动停用 GHD 下载插件', hint: ghdToggleHint, checked: ghdMissing ? false : draft.disableGhd !== false, disabled: ghdToggleDisabled, onChange: function (v) { setField('disableGhd', v) } })
           ),
           h('div', { className: 'steward-fd-card' },
             h('div', { className: 'steward-fd-card-title', style: { marginBottom: 4 } }, '接管能力'),
@@ -2543,7 +2763,8 @@ window.__ModuleLoader__.load({
         : (installingNow ? '正在安装 v' + (installingVersion || updateInfo.latestVersion || '') + '…'
           : (checkingUpdate ? '检查更新中…' : (updateAvailable ? '安装新版本' : (updateCurrent ? '已是最新版本' : '检测更新'))))
 
-      return h('div', { className: 'steward-fd-page ' + (darkTheme ? 'steward-page-dark' : 'steward-page-light'), 'data-steward-settings-page': '1' },
+      var onlineLabel = serviceStatus === 'online' ? '本地服务在线' : (serviceStatus === 'offline' ? '本地服务不可用' : '正在检测本地服务…')
+      var pageNode = h('div', { ref: pageRef, className: 'steward-fd-page ' + (darkTheme ? 'steward-page-dark' : 'steward-page-light'), 'data-steward-settings-page': '1' },
         h('style', null, settingsCss),
         h('div', { className: 'steward-fd-shell' },
           h('aside', { className: 'steward-fd-nav' },
@@ -2563,11 +2784,13 @@ window.__ModuleLoader__.load({
               h('div', { className: 'steward-fd-side-card' }, h(StewardSwitch, {
                 label: '自动提速',
                 leading: h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }, h('path', { d: 'M13 2.5L4.8 13.4h5.8l-.8 8.1 8.4-11.1h-5.9l.7-7.9z' })),
+                id: 'steward-setting-autoSpeedUp',
                 tooltip: '自动提速仅在未设置任务限速时启用；限速任务不会自动增加连接。', checked: draft.autoSpeedUp !== false, disabled: disabled, onChange: function (v) { setField('autoSpeedUp', v) }
               })),
               h('div', { className: 'steward-fd-side-card' }, h(StewardSwitch, {
                 label: '自动选线', ariaLabel: 'GitHub 自动选线',
                 leading: h('svg', { width: 15, height: 15, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': 'true' }, h('path', { d: 'M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12' })),
+                id: 'steward-setting-githubAutoSelect',
                 tooltip: '仅对 GitHub Release 地址选择最快的备用线路；不影响其他下载的自动选线。', checked: draft.githubAutoSelect !== false, disabled: disabled, onChange: function (v) { setField('githubAutoSelect', v) }
               }))
             ),
@@ -2592,7 +2815,7 @@ window.__ModuleLoader__.load({
           h('main', { className: 'steward-fd-main' },
             h('div', { className: 'steward-fd-top' },
               h('h1', { className: 'steward-fd-title' }, tabIntro.title),
-              h('div', { className: 'steward-fd-chip' }, h('span', { className: 'steward-fd-dot' }), '本地服务在线')
+              h('div', { className: 'steward-fd-chip', 'data-status': serviceStatus, role: 'status', 'aria-live': 'polite' }, h('span', { className: 'steward-fd-dot', 'aria-hidden': 'true' }), onlineLabel)
             ),
             h('div', { className: 'steward-fd-content', ref: contentRef }, body),
             h('div', { className: 'steward-fd-footer' },
@@ -2607,15 +2830,16 @@ window.__ModuleLoader__.load({
             )
           )
         )
-        ,
-        sslConfirm ? h(StewardConfirm, {
+      )
+      // The confirmation dialog is a sibling of the page node so the page can
+      // be marked inert/aria-hidden while the alertdialog keeps focus.
+      return h(React.Fragment, null, pageNode, sslConfirm ? h(StewardConfirm, {
           model: { kind: 'ssl', tone: 'danger', title: '关闭 HTTPS 证书校验？', description: '关闭后会降低连接安全性，可能被中间人劫持流量。确定要关闭吗？', safeLabel: '保持开启', actionLabel: '关闭校验' },
           themeClass: darkTheme ? 'steward-fd-dark' : 'steward-fd-light',
           get returnFocus() { return typeof document !== 'undefined' ? document.getElementById('steward-setting-verifySsl') : null },
           onCancel: function () { setSslConfirm(false) },
           onConfirm: function () { setSslConfirm(false); setField('verifySsl', false) },
-        }) : null
-      )
+        }) : null)
     }
 
     function mount(ctx, slotName, registration, component) {
@@ -2676,6 +2900,12 @@ window.__ModuleLoader__.load({
       sameDraft: sameDraft,
       TaskRow: TaskRow,
       buildHeadlineRail: buildHeadlineRail,
+      useTaskFeed: useTaskFeed,
+      TaskBarView: TaskBarView,
+      TaskBar: TaskBar,
+      SettingsPage: SettingsPage,
+      StewardSwitch: StewardSwitch,
+      settingsCss: settingsCss,
     }
     return plugin
   },

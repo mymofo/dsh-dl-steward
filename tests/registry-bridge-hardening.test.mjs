@@ -1,11 +1,14 @@
 import { listenSafe } from './helpers/safe-listen.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { createRegistryBridge } from '../lib/registry-bridge.js'
+
+const tarballIntegrity = 'sha512-' + crypto.createHash('sha512').update('steward-tarball-bytes').digest('base64')
 
 function httpGet(url, headers = {}, signal) {
   return new Promise((resolve, reject) => {
@@ -48,7 +51,7 @@ test('registry bridge: trickling primary times out by absolute deadline and fall
       res.end(JSON.stringify({
         name: 'steward-slow-pkg',
         'dist-tags': { latest: '1.2.3' },
-        versions: { '1.2.3': { name: 'steward-slow-pkg', version: '1.2.3', dist: { tarball: `${base}/steward-slow-pkg/-/steward-slow-pkg-1.2.3.tgz` } } },
+        versions: { '1.2.3': { name: 'steward-slow-pkg', version: '1.2.3', dist: { tarball: `${base}/steward-slow-pkg/-/steward-slow-pkg-1.2.3.tgz`, integrity: tarballIntegrity } } },
       }))
       return
     }
@@ -79,7 +82,10 @@ test('registry bridge: trickling primary times out by absolute deadline and fall
   assert.equal(first.headers['x-steward-metadata-registry'], `http://127.0.0.1:${fallback.address().port}`)
   assert.equal(first.headers['x-steward-rewritten-tarballs'], '1')
   assert.ok(elapsed >= 100 && elapsed < 2500, `fallback must happen promptly after the 120 ms deadline (took ${elapsed} ms)`)
-  assert.equal(authSeen.primary, 'Bearer primary-only-secret')
+  // SEC-06: credentials are only forwarded to public HTTPS upstreams. The
+  // primary here is plain HTTP on loopback, so the caller's authorization
+  // header must be dropped instead of leaked to the local registry.
+  assert.equal(authSeen.primary, null, 'authorization must not be sent to an HTTP loopback registry')
   assert.equal(authSeen.fallback, null, 'authorization must never be copied to the metadata fallback registry')
   const meta = JSON.parse(first.body.toString('utf8'))
   const rewritten = meta.versions['1.2.3'].dist.tarball
@@ -134,7 +140,7 @@ test('registry bridge: healthy primary keeps serving rewritten metadata without 
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({
       name: 'steward-fast-pkg',
-      versions: { '2.0.0': { name: 'steward-fast-pkg', version: '2.0.0', dist: { tarball: '/steward-fast-pkg/-/steward-fast-pkg-2.0.0.tgz' } } },
+      versions: { '2.0.0': { name: 'steward-fast-pkg', version: '2.0.0', dist: { tarball: '/steward-fast-pkg/-/steward-fast-pkg-2.0.0.tgz', integrity: tarballIntegrity } } },
     }))
   })
   const fallback = http.createServer((req, res) => { fallbackHits += 1; res.writeHead(500); res.end('unused') })
@@ -152,7 +158,8 @@ test('registry bridge: healthy primary keeps serving rewritten metadata without 
   assert.equal(response.status, 200)
   assert.equal(response.headers['x-steward-metadata-registry'], `http://127.0.0.1:${primary.address().port}`)
   assert.equal(fallbackHits, 0)
-  assert.deepEqual(authSeen, ['Bearer intended-for-primary'])
+  // SEC-06: the upstream is HTTP loopback, so the bearer token is not forwarded.
+  assert.deepEqual(authSeen, [null])
   const meta = JSON.parse(response.body.toString('utf8'))
   assert.equal(meta.versions['2.0.0'].dist.tarball, `${localUrl}steward-fast-pkg/-/steward-fast-pkg-2.0.0.tgz`)
 })

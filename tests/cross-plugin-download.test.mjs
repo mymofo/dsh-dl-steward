@@ -137,7 +137,7 @@ test('broker: DrawAI-compatible symbol download goes through Steward, emits prog
   const previous = globalThis[GHD_BROKER_SYMBOL]
   const oldBroker = { version: 1, provider: 'previous-broker', download: async () => ({ ok: true, provider: 'previous' }) }
   globalThis[GHD_BROKER_SYMBOL] = oldBroker
-  const dispose = installPluginDownloadBroker(manager)
+  const dispose = installPluginDownloadBroker(manager, { authorizedRoots: [path.join(root, 'external-tool-cache')] })
   try {
     const broker = globalThis[GHD_BROKER_SYMBOL]
     assert.equal(broker.version, 1)
@@ -179,7 +179,7 @@ test('broker: real installed DrawAI ghdDownload resolves the Steward broker with
   const hadPrevious = Object.prototype.hasOwnProperty.call(globalThis, GHD_BROKER_SYMBOL)
   const previous = globalThis[GHD_BROKER_SYMBOL]
   try { delete globalThis[GHD_BROKER_SYMBOL] } catch { /* ignore */ }
-  const dispose = installPluginDownloadBroker(manager)
+  const dispose = installPluginDownloadBroker(manager, { authorizedRoots: [path.join(root, 'drawai-ffmpeg-cache')] })
   try {
     assert.equal(drawai.ghdBroker()?.provider, 'dsh-dl-steward')
     const to = path.join(root, 'drawai-ffmpeg-cache', 'ffmpeg-test.zip')
@@ -204,7 +204,7 @@ test('broker: failure and timeout remove owned task and never leave a target fil
     req.on('close', () => clearInterval(timer))
   })
   const root = await tempDir(); const manager = await makeManager(root)
-  const dispose = installPluginDownloadBroker(manager)
+  const dispose = installPluginDownloadBroker(manager, { authorizedRoots: [path.join(root, 'owned-fail'), path.join(root, 'owned-timeout')] })
   try {
     const broker = globalThis[GHD_BROKER_SYMBOL]
     const failedPath = path.join(root, 'owned-fail', 'missing.zip')
@@ -234,7 +234,7 @@ test('broker: abort cancels the Steward task and preserves an existing target fi
     req.on('close', () => clearInterval(timer))
   })
   const root = await tempDir(); const manager = await makeManager(root)
-  const dispose = installPluginDownloadBroker(manager)
+  const dispose = installPluginDownloadBroker(manager, { authorizedRoots: [path.join(root, 'owned-abort')] })
   try {
     const broker = globalThis[GHD_BROKER_SYMBOL]
     const dir = path.join(root, 'owned-abort'); await fsp.mkdir(dir, { recursive: true })

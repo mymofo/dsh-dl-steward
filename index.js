@@ -361,7 +361,7 @@ export function createTasksTool(manager, toolOptions = {}) {
             if (!manager.get(id)) return { ok: false, error: '任务不存在：' + id }
             ids = [id]
           } else {
-            const active = manager.list().filter((t) => t.status !== 'completed' && t.status !== 'failed' && t.status !== 'cancelled')
+            const active = manager.list().filter((t) => !FINISHED_TASK_STATUSES.has(t.status))
             ids = active.map((t) => t.id)
           }
           if (ids.length === 0) return { ok: true, tasks: [], timedOut: false }
@@ -392,7 +392,7 @@ const OPEN_ROUTE = '/dl-steward/open'
 const UPDATE_CHECK_ROUTE = '/dl-steward/update-check'
 const UPDATE_INSTALL_ROUTE = '/dl-steward/update/install'
 const UPDATE_STATUS_ROUTE = '/dl-steward/update/status'
-const FINISHED_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled'])
+const FINISHED_TASK_STATUSES = new Set(['completed', 'failed', 'cancelled', 'skipped'])
 
 function sendJson(res, status, payload) {
   if (!res || res.writableEnded || res.destroyed) return
@@ -740,6 +740,13 @@ export function installSubprocessGuard(scope) {
 function installTakeover(scope, manager) {
   const disposers = []
   const add = (value) => { if (typeof value === 'function' || (value && typeof value.dispose === 'function')) disposers.push(value) }
+  const degradations = []
+  manager.takeoverDegradations = degradations
+  const degrade = (feature, error) => {
+    const message = errorMessage(error)
+    degradations.push({ feature, message })
+    try { scope.logger?.warn?.('[dl-steward] ' + feature + ' degraded: ' + message) } catch { /* logging must not break installation */ }
+  }
 
   const wakeup = new AgentWakeup(manager, { logger: scope.logger })
   add(() => wakeup.dispose())
@@ -748,23 +755,27 @@ function installTakeover(scope, manager) {
     if (scope.systemPrompt && typeof scope.systemPrompt.section === 'function') {
       add(scope.systemPrompt.section({ name: PROMPT_SECTION, order: 490, text: SYSTEM_PROMPT }))
     }
-  } catch { /* ignore */ }
+  } catch (error) { if (scope.systemPrompt && typeof scope.systemPrompt.section === 'function') degrade('system prompt', error) }
 
   try {
     if (scope.tools && typeof scope.tools.register === 'function') {
       add(scope.tools.register(createDownloadTool(manager, { wakeup })))
       add(scope.tools.register(createTasksTool(manager, { ledger: manager.auditLedger || null })))
     }
-  } catch { /* ignore */ }
+  } catch (error) { if (scope.tools && typeof scope.tools.register === 'function') degrade('tools registration', error) }
 
   try {
     const requireFromHere = createRequire(import.meta.url)
     const installed = installDesktopTakeover(requireFromHere('electron'), manager)
     if (installed && installed.installed === true) add(installed.dispose)
-  } catch { /* 非 Electron 环境或没有 file-save handler 时跳过 */ }
+  } catch (error) {
+    // Plain Node hosts do not ship Electron. A missing optional module is not a failed hook.
+    const optionalElectron = error && (error.code === 'MODULE_NOT_FOUND' || error.code === 'ERR_MODULE_NOT_FOUND') && String(error.message || '').includes("'electron'")
+    if (!optionalElectron) degrade('desktop file-save takeover', error)
+  }
 
-  try { add(installPluginDownloadBroker(manager)) } catch { /* ignore */ }
-  try { add(installHostFetchTakeover(manager)) } catch { /* ignore */ }
+  try { add(installPluginDownloadBroker(manager)) } catch (error) { degrade('plugin download broker', error) }
+  try { add(installHostFetchTakeover(manager)) } catch (error) { degrade('host fetch takeover', error) }
 
   try {
     if (scope.tools && typeof scope.tools.guard === 'function') {
@@ -775,7 +786,7 @@ function installTakeover(scope, manager) {
         return decision ? { kind: 'deny', reason: decision.reason, info: decision } : undefined
       }, { prepend: true }))
     }
-  } catch { /* ignore */ }
+  } catch (error) { if (scope.tools && typeof scope.tools.guard === 'function') degrade('tool pre-execute guard', error) }
 
 
   return () => { for (const dispose of disposers.reverse()) disposeOf(dispose) }
@@ -841,4 +852,4 @@ export function apply(ctx) {
 }
 
 export { createStewardSdk, StewardSdk, StewardSdkError } from './lib/sdk.js'
-export const __testing = { createDownloadTool, createTasksTool, createTasksHandler, settingsPayload, prepareSubprocessSpec, installSubprocessGuard, makeNodeOptions, PRELOAD_PATH, GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin, readSettings, updateSettings, wrapPluginManager, resolveOpenTarget, openWithDefaultApp, installPluginDownloadBroker, installHostFetchTakeover, AuditLedger }
+export const __testing = { createDownloadTool, createTasksTool, createTasksHandler, settingsPayload, prepareSubprocessSpec, installSubprocessGuard, makeNodeOptions, PRELOAD_PATH, GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin, readSettings, updateSettings, wrapPluginManager, resolveOpenTarget, openWithDefaultApp, installPluginDownloadBroker, installHostFetchTakeover, installTakeover, AuditLedger }
