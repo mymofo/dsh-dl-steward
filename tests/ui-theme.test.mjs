@@ -26,8 +26,8 @@ test('紧凑设置页按宿主明暗主题切换语义色，主操作使用纯�
 })
 
 test('紧凑任务条保留深浅令牌与减少动效', () => {
-  assert.match(source, /\.steward-fd-pill\.steward-fd-dark\{/)
-  assert.match(source, /\.steward-fd-pill\.steward-fd-light\{/)
+  assert.match(source, /\.steward-fd-pill\.steward-fd-dark, \.steward-fd-confirm\.steward-fd-dark\{/)
+  assert.match(source, /\.steward-fd-pill\.steward-fd-light, \.steward-fd-confirm\.steward-fd-light\{/)
   assert.match(source, /@media \(prefers-reduced-motion:reduce\)\{\.steward-fd-pill,\.steward-fd-pill \*/)
 })
 
@@ -84,7 +84,7 @@ test('手动下载输入区更高、主按钮更紧凑，重复说明卡已移�
   assert.match(source, /\.steward-fd-quick-row\{display:flex;flex-direction:column;align-items:stretch;gap:8px\}/)
   assert.doesNotMatch(source, /工作方式与边界/)
   assert.doesNotMatch(source, /下载引擎运行中/)
-  assert.ok(source.includes("'任务由下载管家托管'"))
+  assert.match(source, /className: 'steward-fd-foot-credit'[\s\S]{0,520}'任务由'[\s\S]{0,260}'steward-fd-foot-icon'[\s\S]{0,220}StewardPanelIcon, \{ size: 15 \}[\s\S]{0,220}'下载管家'[\s\S]{0,80}'托管'/)
   assert.ok(!source.includes("'任务由 dsh-dl-steward 托管'"))
 })
 

@@ -25,7 +25,6 @@ window.__ModuleLoader__.load({
     var csrfToken = ''
     var pluginContext = null
     var ERROR_NOTICE_MS = 5000
-    var LS_KEY = 'dsh-dl-steward.expanded'
     var STATUS_LABEL = {
       queued: '排队中', connecting: '连接中', downloading: '下载中', paused: '已暂停', waiting_network: '等待网络',
       completed: '已完成', failed: '失败', cancelled: '已取消', skipped: '已跳过',
@@ -137,15 +136,25 @@ window.__ModuleLoader__.load({
       }).map(function (item) { return item.task })
     }
 
-    function confirmCancelTask(task, ask) {
-      var confirmFn = typeof ask === 'function'
-        ? ask
-        : (typeof window !== 'undefined' && typeof window.confirm === 'function' ? function (message) { return window.confirm(message) } : null)
-      if (!confirmFn) return false
-      var taskName = task && (task.fileName || task.name || task.title)
-      var label = taskName ? '「' + taskName + '」' : '这个任务'
-      if (!confirmFn('确定要取消' + label + '的下载吗？')) return false
-      return !!confirmFn('再次确认：取消后会停止下载，并删除' + label + '已经下载的临时文件或尚未交付的文件，且无法恢复。\n确定仍要取消吗？')
+    // 一次确认即可执行：弹窗只保留标题、一句后果说明和两个按钮，不再拆成两步。
+    // 无效任务返回 null，调用方不得发送请求。
+    function cancelConfirmModel(task) {
+      if (!task || typeof task !== 'object') return null
+      return {
+        kind: 'cancel', tone: 'danger', title: '取消这次下载？',
+        description: '将停止下载并删除已下载的临时文件，删除后无法恢复。',
+        safeLabel: '继续下载', actionLabel: '取消下载',
+      }
+    }
+
+    function clearConfirmModel(count) {
+      var total = Number(count)
+      if (!isFinite(total) || total <= 0) return null
+      return {
+        kind: 'clear', tone: 'amber', title: '清理已结束的任务记录？',
+        description: '只清理界面记录，不会删除已下载的文件。',
+        safeLabel: '取消', actionLabel: '清理记录',
+      }
     }
 
     function describeError(error) {
@@ -179,6 +188,9 @@ window.__ModuleLoader__.load({
       var [state, setState] = React.useState({ tasks: [], loaded: false, version: '' })
       var [notice, setNotice] = React.useState('')
       var noticeTimer = React.useRef(null)
+      var feedSeq = React.useRef(0)
+      var appliedSeq = React.useRef(0)
+      var refreshNow = React.useRef(null)
 
       function flash(message) {
         setNotice(message)
@@ -213,6 +225,7 @@ window.__ModuleLoader__.load({
           busy = true
           var controller = typeof AbortController === 'function' ? new AbortController() : null
           var guard = window.setTimeout(function () { if (controller) { try { controller.abort() } catch (error) { /* ignore */ } } }, REQUEST_TIMEOUT_MS)
+          var seq = ++feedSeq.current
           Promise.resolve()
             .then(function () { return fetch(TASKS_URL, { method: 'GET', cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller ? controller.signal : undefined }) })
             .then(readJsonResponse)
@@ -221,9 +234,14 @@ window.__ModuleLoader__.load({
               rememberSecurity(result.res, result.body)
               if (!result.res.ok || !result.body || result.body.ok !== true) throw apiError(result)
               var tasks = Array.isArray(result.body.tasks) ? result.body.tasks : []
-              setState(function (prev) {
-                return { tasks: tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '' }
-              })
+              // A slow poll must never overwrite the newer snapshot returned by
+              // a completed pause/resume/cancel/remove action.
+              if (seq >= appliedSeq.current) {
+                appliedSeq.current = seq
+                setState(function (prev) {
+                  return { tasks: tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '' }
+                })
+              }
               return tasks.some(function (task) { return RUNNING_STATUS[task.status] === true })
             })
             .catch(function (error) {
@@ -242,10 +260,12 @@ window.__ModuleLoader__.load({
         function onVisibility() {
           if (typeof document !== 'undefined' && document.visibilityState === 'visible') schedule(30)
         }
+        refreshNow.current = function () { schedule(0) }
         if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
         tick()
         return function () {
           alive = false
+          refreshNow.current = null
           if (timer) window.clearTimeout(timer)
           if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
         }
@@ -255,6 +275,7 @@ window.__ModuleLoader__.load({
       function act(action, id) {
         var controller = typeof AbortController === 'function' ? new AbortController() : null
         var guard = window.setTimeout(function () { if (controller) { try { controller.abort() } catch (error) { /* ignore */ } } }, REQUEST_TIMEOUT_MS)
+        var seq = ++feedSeq.current
         return Promise.resolve()
           .then(function () {
             return fetch(ACTION_URL, {
@@ -270,10 +291,14 @@ window.__ModuleLoader__.load({
             rememberSecurity(result.res, result.body)
             if (!result.res.ok || !result.body || result.body.ok !== true) throw apiError(result)
             if (Array.isArray(result.body.tasks)) {
-              setState(function (prev) {
-                return { tasks: result.body.tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '' }
-              })
+              if (seq >= appliedSeq.current) {
+                appliedSeq.current = seq
+                setState(function (prev) {
+                  return { tasks: result.body.tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '' }
+                })
+              }
             }
+            if (refreshNow.current) refreshNow.current()
             return result.body
           })
           .catch(function (error) {
@@ -291,13 +316,14 @@ window.__ModuleLoader__.load({
     function ProgressOrb(props) {
       var active = typeof props.pct === 'number' && isFinite(props.pct)
       var pct = active ? clampPct(props.pct) : 0
-      var r = 8
+      // 外径保持 17px 不变，加粗的部分全部向内收：外缘 r + sw/2 = 9.1，内缘从 6.9 缩到 5.9。
+      var r = 7.5
       var c = 2 * Math.PI * r
       var on = c * pct / 100
       return h('svg', { width: 17, height: 17, viewBox: '0 0 20 20', fill: 'none', 'aria-hidden': 'true' },
-        h('circle', { className: 'steward-fd-orb-track', cx: 10, cy: 10, r: r, stroke: 'var(--steward-orb-track)', strokeWidth: 2.2 }),
+        h('circle', { className: 'steward-fd-orb-track', cx: 10, cy: 10, r: r, stroke: 'var(--steward-orb-track)', strokeWidth: 3.2 }),
         active
-          ? h('circle', { className: 'steward-fd-orb-value', cx: 10, cy: 10, r: r, stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeDasharray: c + ' ' + c, strokeDashoffset: c - on, transform: 'rotate(-90 10 10)' })
+          ? h('circle', { className: 'steward-fd-orb-value', cx: 10, cy: 10, r: r, stroke: 'currentColor', strokeWidth: 3.2, strokeLinecap: 'round', strokeDasharray: c + ' ' + c, strokeDashoffset: c - on, transform: 'rotate(-90 10 10)' })
           : null
       )
     }
@@ -308,9 +334,94 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function TrashIcon() {
-      return h('svg', { width: 12, height: 12, viewBox: '0 0 14 14', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
-        h('path', { d: 'M2.6 4h8.8' }), h('path', { d: 'M5.6 4V2.9h2.8V4' }), h('path', { d: 'M3.8 4l.5 7.1h5.4L10.2 4' }), h('path', { d: 'M6 6.2v3' }), h('path', { d: 'M8 6.2v3' })
+    function TrashIcon(props) {
+      var size = props && props.size ? props.size : 14
+      return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+        h('path', { d: 'M3 4.5h10' }), h('path', { d: 'M6.1 4.5V3.1c0-.33.27-.6.6-.6h2.6c.33 0 .6.27.6.6v1.4' }), h('path', { d: 'M4.5 4.5l.5 8.1c.03.5.45.9.95.9h4.1c.5 0 .92-.4.95-.9l.5-8.1' }), h('path', { d: 'M6.7 7.1v3.8' }), h('path', { d: 'M9.3 7.1v3.8' })
+      )
+    }
+
+    function AlertTriangleIcon(props) {
+      var size = props && props.size ? props.size : 18
+      return h('svg', { width: size, height: size, viewBox: '0 0 20 20', fill: 'none', stroke: 'currentColor', strokeWidth: 1.55, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+        h('path', { d: 'M8.85 3.35 2.3 14.7a1.2 1.2 0 0 0 1.04 1.8h13.32a1.2 1.2 0 0 0 1.04-1.8L11.15 3.35a1.33 1.33 0 0 0-2.3 0Z' }),
+        h('path', { d: 'M10 7.7v3.55' }), h('circle', { cx: 10, cy: 13.75, r: .65, fill: 'currentColor', stroke: 'none' })
+      )
+    }
+
+    // 插件内的单次确认弹窗：不调用浏览器 window.confirm，配色、图标与焦点反馈都跟随插件主题。
+    function StewardConfirm(props) {
+      var model = props.model
+      var themeClass = props.themeClass
+      var cardRef = React.useRef(null)
+      var safeRef = React.useRef(null)
+      var previousFocusRef = React.useRef(null)
+
+      React.useEffect(function () {
+        // The row action that opened this dialog may already be unmounted (the
+        // inline More panel collapses on cancel). Prefer the explicitly supplied
+        // stable trigger, e.g. the row's still-mounted More button.
+        previousFocusRef.current = props.returnFocus && props.returnFocus.isConnected !== false ? props.returnFocus : document.activeElement
+        return function () {
+          var previous = previousFocusRef.current
+          if (previous && previous.isConnected !== false && typeof previous.focus === 'function') {
+            try { previous.focus({ preventScroll: true }) } catch (error) { /* the originating row may be gone */ }
+          }
+        }
+      }, [])
+
+      React.useEffect(function () {
+        var node = safeRef.current
+        if (node && typeof node.focus === 'function') {
+          try { node.focus({ preventScroll: true }) } catch (error) { /* ignore */ }
+        }
+      }, [model.kind])
+
+      function onKeyDown(event) {
+        if (event.key === 'Escape') {
+          if (event.preventDefault) event.preventDefault()
+          if (event.stopPropagation) event.stopPropagation()
+          props.onCancel()
+          return
+        }
+        if (event.key !== 'Tab') return
+        var root = cardRef.current
+        if (!root) return
+        var nodes = Array.prototype.slice.call(root.querySelectorAll('button:not(:disabled),[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])')).filter(function (node) { return node && node.offsetParent !== null })
+        if (nodes.length === 0) { if (event.preventDefault) event.preventDefault(); return }
+        var first = nodes[0]
+        var last = nodes[nodes.length - 1]
+        if (event.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) {
+          if (event.preventDefault) event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) {
+          if (event.preventDefault) event.preventDefault()
+          first.focus()
+        }
+      }
+
+      var isDanger = model.tone === 'danger'
+      var glyph = model.kind === 'clear' ? h(TrashIcon, { size: 17 }) : h(AlertTriangleIcon, { size: 17 })
+
+      return h('div', {
+        className: 'steward-fd-confirm-backdrop steward-fd-confirm ' + themeClass,
+        onMouseDown: function (event) { if (event.target === event.currentTarget) { if (event.preventDefault) event.preventDefault(); props.onCancel() } },
+      },
+        h('div', {
+          ref: cardRef, className: 'steward-fd-confirm-card', role: 'alertdialog', 'aria-modal': 'true',
+          'aria-labelledby': 'steward-fd-confirm-title', 'aria-describedby': 'steward-fd-confirm-desc',
+          'data-tone': isDanger ? 'danger' : 'amber', 'data-kind': model.kind || '', tabIndex: -1, onKeyDown: onKeyDown,
+        },
+          h('div', { className: 'steward-fd-confirm-head' },
+            h('div', { className: 'steward-fd-confirm-glyph', 'aria-hidden': 'true' }, glyph),
+            h('h2', { id: 'steward-fd-confirm-title', className: 'steward-fd-confirm-title' }, model.title)
+          ),
+          h('p', { id: 'steward-fd-confirm-desc', className: 'steward-fd-confirm-desc' }, model.description),
+          h('div', { className: 'steward-fd-confirm-foot' },
+            h('button', { ref: safeRef, type: 'button', className: 'steward-fd-confirm-btn', onClick: props.onCancel }, model.safeLabel || '取消'),
+            h('button', { type: 'button', className: 'steward-fd-confirm-btn ' + (isDanger ? 'is-danger' : 'is-primary'), onClick: props.onConfirm }, model.actionLabel || '继续')
+          )
+        )
       )
     }
 
@@ -325,7 +436,7 @@ window.__ModuleLoader__.load({
   font-size:11px;line-height:1.25;font-variant-numeric:tabular-nums;
   transition:background-color .2s ease,color .2s ease,border-color .16s ease,border-radius .18s ease,box-shadow .2s ease;
 }
-.steward-fd-pill.steward-fd-dark{
+.steward-fd-pill.steward-fd-dark, .steward-fd-confirm.steward-fd-dark{
   --steward-bg:#191c28;--steward-border:rgba(154,169,207,.20);--steward-line:rgba(154,169,207,.105);
   --steward-text:#e9edfa;--steward-text-2:#bdc8e1;--steward-muted:#9ba8c4;--steward-faint:#8d9bb8;
   --steward-track:rgba(150,166,205,.065);--steward-head-bg:rgba(150,166,205,.035);--steward-row-hover:rgba(150,166,205,.058);
@@ -350,7 +461,7 @@ window.__ModuleLoader__.load({
   --steward-shadow-pill:0 2px 12px rgba(5,9,22,.24),inset 0 1px 0 rgba(255,255,255,.028);
   --steward-shadow-open:0 12px 30px rgba(4,8,20,.34),inset 0 1px 0 rgba(255,255,255,.035);
 }
-.steward-fd-pill.steward-fd-light{
+.steward-fd-pill.steward-fd-light, .steward-fd-confirm.steward-fd-light{
   --steward-bg:#fbfcff;--steward-border:rgba(66,86,130,.18);--steward-line:rgba(66,86,130,.105);
   --steward-text:#20283b;--steward-text-2:#455470;--steward-muted:#5d6b85;--steward-faint:#62708a;
   --steward-track:rgba(90,113,162,.065);--steward-head-bg:rgba(90,113,162,.04);--steward-row-hover:rgba(90,113,162,.045);
@@ -392,8 +503,9 @@ window.__ModuleLoader__.load({
 /* 段数超出可展示上限时优先保留「另有 N 个任务」，不再挤占位置的明细。 */
 .steward-fd-pill .steward-fd-warn-badge{display:grid;place-items:center;flex:0 0 auto;width:15px;height:15px;border-radius:50%;border:1px solid var(--steward-red-border);background:var(--steward-red-soft);color:var(--steward-red);font-size:9.5px;font-weight:700;line-height:1}
 .steward-fd-pill .steward-fd-notice-text{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-red);font-size:11px;font-weight:500}
-.steward-fd-pill .steward-fd-clear{display:inline-flex;align-items:center;justify-content:center;gap:3px;flex:0 0 auto;height:16px;margin:0;padding:0 4px;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--steward-muted);font-family:inherit;font-size:11px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;transition:color .14s ease,background-color .14s ease,border-color .14s ease}
-.steward-fd-pill .steward-fd-clear:hover{color:var(--steward-red);background:var(--steward-red-soft);border-color:var(--steward-red-border)}
+.steward-fd-pill .steward-fd-clear{display:inline-flex;align-items:center;justify-content:center;gap:0;flex:0 0 auto;width:20px;min-width:20px;height:20px;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:var(--steward-muted);font-family:inherit;font-size:11px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;transition:color .14s ease}
+.steward-fd-pill .steward-fd-clear:hover{color:var(--steward-red);background:transparent;border-color:transparent}
+.steward-fd-pill .steward-fd-clear:disabled{opacity:.45;cursor:not-allowed;background:transparent;color:var(--steward-muted);border-color:transparent}
 .steward-fd-pill .steward-fd-clear:focus-visible, .steward-fd-pill .steward-fd-btn:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:1px}
 .steward-fd-pill .steward-fd-chevron{display:grid;place-items:center;flex:0 0 auto;width:10px;height:10px;color:var(--steward-muted);transition:transform .18s ease}
 .steward-fd-pill[data-expanded="true"] .steward-fd-chevron{transform:rotate(180deg)}
@@ -402,10 +514,10 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-search{flex:1 1 150px;min-width:110px;height:26px;padding:0 9px;border:1px solid var(--steward-control-border);border-radius:8px;background:var(--steward-control-bg);color:var(--steward-text);font:inherit;font-size:12px;outline:none}
 .steward-fd-pill .steward-fd-search:focus{border-color:var(--steward-search-focus-border);box-shadow:none;outline:none}
 .steward-fd-pill .steward-fd-filters{display:flex;gap:3px;flex:0 0 auto}
-.steward-fd-pill .steward-fd-filter{height:26px;padding:0 8px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--steward-sub);font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}
+.steward-fd-pill .steward-fd-filter{height:26px;padding:0 8px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--steward-muted);font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}
 .steward-fd-pill .steward-fd-filter[data-active="true"]{border-color:var(--steward-blue);background:var(--steward-blue-soft);color:var(--steward-text);font-weight:650}
 .steward-fd-pill .steward-fd-filter:focus-visible{outline:2px solid var(--steward-blue);outline-offset:1px}
-.steward-fd-pill .steward-fd-empty{display:flex;align-items:center;justify-content:center;box-sizing:border-box;height:29px;min-height:29px;padding:0 10px;text-align:center;color:var(--steward-sub);font-size:12px;line-height:1.2}
+.steward-fd-pill .steward-fd-empty{display:flex;align-items:center;justify-content:center;box-sizing:border-box;height:29px;min-height:29px;padding:0 10px;text-align:center;color:var(--steward-muted);font-size:12px;line-height:1.2}
 .steward-fd-pill .steward-fd-scroll{display:flex;flex-direction:column;max-height:169px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:var(--steward-control-border) transparent}
 .steward-fd-pill .steward-fd-scroll::-webkit-scrollbar{width:6px}
 .steward-fd-pill .steward-fd-scroll::-webkit-scrollbar-thumb{border-radius:99px;background:var(--steward-control-border)}
@@ -416,9 +528,10 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-col-pct, .steward-fd-pill .steward-fd-col-ops{text-align:center}
 .steward-fd-pill .steward-fd-pct{text-align:center}
 .steward-fd-pill .steward-fd-row-wrap{flex:0 0 auto;min-width:0}
-.steward-fd-pill .steward-fd-row{min-height:28px;padding-top:2px;padding-bottom:2px;border-bottom:1px solid var(--steward-line);transition:background-color .12s ease}
+.steward-fd-pill .steward-fd-row{min-height:28px;padding-top:2px;padding-bottom:2px;border-bottom:1px solid var(--steward-line);transition:background-color .12s ease;cursor:pointer}
 .steward-fd-pill .steward-fd-row-wrap:last-child .steward-fd-row{border-bottom-color:transparent}
 .steward-fd-pill .steward-fd-row:hover{background:var(--steward-row-hover)}
+.steward-fd-pill .steward-fd-row[aria-expanded="true"]{background:var(--steward-row-hover)}
 .steward-fd-pill .steward-fd-file{position:relative;display:flex;align-items:center;align-self:center;min-width:0;width:100%;height:20px;border-radius:6px;overflow:hidden;background:var(--steward-track);isolation:isolate}
 .steward-fd-pill .steward-fd-file-fill{position:absolute;inset:0 auto 0 0;max-width:100%;border-radius:6px 3px 3px 6px;pointer-events:none;transition:width .45s linear,background-color .2s ease}
 .steward-fd-pill .steward-fd-file-fill[data-status="downloading"], .steward-fd-pill .steward-fd-file-fill[data-status="queued"], .steward-fd-pill .steward-fd-file-fill[data-status="connecting"]{background:var(--steward-fill-blue)}
@@ -458,12 +571,16 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-btn.steward-fd-warn{color:var(--steward-amber);border-color:var(--steward-amber-border);background:var(--steward-amber-soft)}
 .steward-fd-pill .steward-fd-btn.steward-fd-warn:hover:not(:disabled){color:var(--steward-amber);border-color:var(--steward-amber-border);background:var(--steward-amber-soft);filter:brightness(1.08)}
 .steward-fd-pill .steward-fd-more{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:5px 10px 6px;border-top:1px dashed var(--steward-line);background:var(--steward-head-bg)}
-.steward-fd-pill .steward-fd-more .steward-fd-btn{height:24px;padding:0 8px}
+.steward-fd-pill .steward-fd-more .steward-fd-btn{height:16px;padding:0 8px}
 .steward-fd-pill .steward-fd-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:0 0 auto;min-height:20px;padding:0 11px;border-top:1px solid var(--steward-line);background:var(--steward-head-bg);color:var(--steward-faint);font-size:11px;line-height:1.2;white-space:nowrap;overflow:hidden}
 .steward-fd-pill .steward-fd-foot > span:first-child{flex:0 0 auto}
 .steward-fd-pill .steward-fd-foot-right{display:flex;align-items:center;justify-content:flex-end;gap:10px;min-width:0;flex:1 1 auto;overflow:hidden}
 .steward-fd-pill .steward-fd-foot-note{min-width:0;overflow:hidden;text-overflow:ellipsis;text-align:right;color:var(--steward-muted)}
 .steward-fd-pill .steward-fd-version{flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;font-variant-numeric:tabular-nums;color:var(--steward-muted)}
+.steward-fd-pill .steward-fd-foot-credit{display:inline-flex;align-items:center;gap:3px;min-width:0}
+.steward-fd-pill .steward-fd-foot-brand{display:inline-flex;align-items:center;gap:4px;color:var(--steward-muted);font-weight:500}
+.steward-fd-pill .steward-fd-foot-icon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:16px;height:16px;color:var(--steward-blue)}
+.steward-fd-pill .steward-fd-foot-icon svg{display:block;flex:0 0 auto}
 .steward-fd-pill [hidden]{display:none !important}
 
 /* 仅在窄于七列表格的下限时切成紧凑单行：大小/速度合成两行，状态收为图标徽标。 */
@@ -500,17 +617,15 @@ window.__ModuleLoader__.load({
 @container steward-dock (max-width:680px){
   .steward-fd-pill .steward-fd-row{padding-left:8px;padding-right:8px;column-gap:6px;grid-template-columns:20px minmax(0,1.65fr) minmax(0,1fr) 74px}
   .steward-fd-pill .steward-fd-btn{padding:0 5px}
-  .steward-fd-pill .steward-fd-clear{padding:0 4px;gap:2px}
 }
 @container steward-dock (max-width:520px){
-  .steward-fd-pill .steward-fd-clear-label{display:none}
   .steward-fd-pill .steward-fd-row{padding-left:7px;padding-right:7px;column-gap:5px;grid-template-columns:20px minmax(0,1.65fr) minmax(0,1fr) 70px}
   .steward-fd-pill .steward-fd-actions{gap:3px}
   .steward-fd-pill .steward-fd-btn{padding:0 4px}
   /* 很窄时只在行内保留「更多」入口，所有操作仍可在展开面板使用。 */
   .steward-fd-pill .steward-fd-actions .steward-fd-act-pause, .steward-fd-pill .steward-fd-actions .steward-fd-act-resume{display:none}
 }
-@media (prefers-reduced-motion:reduce){.steward-fd-pill,.steward-fd-pill *{animation:none!important;transition:none!important}}
+@media (prefers-reduced-motion:reduce){.steward-fd-pill,.steward-fd-pill *{animation:none!important;transition:none!important}.steward-fd-pill .steward-fd-orb{will-change:auto!important}}
 /* 极窄遥测式状态条与操作层级 v0.3.3 */
 .steward-fd-pill .steward-fd-telemetry{gap:6px;min-height:26px;padding:3px 8px 3px 7px;background:var(--steward-head-bg);border-bottom:1px solid var(--steward-line)}
 .steward-fd-pill[data-expanded="false"] .steward-fd-telemetry{border-bottom-color:transparent}
@@ -523,22 +638,32 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-orb-pct{flex:0 0 auto;margin-left:-3px;min-width:23px;color:var(--steward-gray);font-size:10px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
 .steward-fd-pill .steward-fd-telemetry[data-mode="running"] .steward-fd-orb-pct{color:var(--steward-blue)}
 .steward-fd-pill .steward-fd-telemetry[data-mode="paused"] .steward-fd-orb-pct{color:var(--steward-amber)}
+/* 仅下载进行中让 17px 圆环闪烁：只动 transform/opacity（合成器属性），不触发布局；暂停、空闲与减少动效模式不跑动画。 */
+@keyframes steward-orb-blink{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.9)}}
+.steward-fd-pill .steward-fd-telemetry[data-mode="running"] .steward-fd-orb{animation:steward-orb-blink 1.4s ease-in-out infinite;will-change:transform,opacity}
+/* 圆环保留 17px 占位，外径 15.47px；3.2 的描边向内加粗，内孔由 11.73px 收到 10.03px。发光随语义状态变色。 */
+.steward-fd-pill.steward-fd-dark{--steward-orb-glow-blue:rgba(104,168,255,.94);--steward-orb-glow-amber:rgba(255,187,92,.92)}
+.steward-fd-pill.steward-fd-light{--steward-orb-glow-blue:rgba(37,99,235,.56);--steward-orb-glow-amber:rgba(217,140,38,.64)}
+.steward-fd-pill .steward-fd-orb svg{filter:none}
+/* 初始待机环只做轻微内收（外径 15.47→13.61px），一有下载或暂停待处理即恢复 17px 槽位内的完整尺寸。 */
+.steward-fd-pill .steward-fd-orb[data-state="idle"] svg{transform:scale(.88);transform-origin:center}
+.steward-fd-pill .steward-fd-telemetry[data-mode="running"] .steward-fd-orb svg{filter:drop-shadow(0 0 1.25px var(--steward-orb-glow-blue)) drop-shadow(0 0 3.5px var(--steward-orb-glow-blue))}
+.steward-fd-pill .steward-fd-telemetry[data-mode="paused"] .steward-fd-orb svg{filter:drop-shadow(0 0 1.25px var(--steward-orb-glow-amber)) drop-shadow(0 0 3.5px var(--steward-orb-glow-amber))}
 .steward-fd-pill .steward-fd-rail-wrap{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:44px}
 .steward-fd-pill .steward-fd-rail{position:relative;display:flex;align-items:stretch;flex:1 1 auto;min-width:30px;height:6px;gap:3px;border-radius:99px;overflow:hidden}
-.steward-fd-pill .steward-fd-rail[data-empty="true"]{background:var(--steward-seg-track)}
 .steward-fd-pill .steward-fd-seg{position:relative;display:block;flex:1 1 0;min-width:0;height:100%;border-radius:99px;overflow:hidden;background:var(--steward-seg-track)}
 .steward-fd-pill .steward-fd-seg>i{display:block;height:100%;border-radius:inherit;background:var(--steward-blue-border);transition:width .45s linear,background-color .2s ease}
 .steward-fd-pill .steward-fd-seg[data-status="paused"]{background:var(--steward-amber-soft)}
 .steward-fd-pill .steward-fd-seg[data-status="failed"]{background:var(--steward-red-soft)}
 .steward-fd-pill .steward-fd-seg[data-status="paused"]>i{background:var(--steward-amber-border)}
 .steward-fd-pill .steward-fd-seg[data-status="failed"]>i{background:var(--steward-red-border)}
-.steward-fd-pill .steward-fd-stats{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto}
-.steward-fd-pill .steward-fd-stat{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:18px;min-width:23px;padding:0 5px;border:1px solid var(--steward-control-border);border-radius:99px;background:var(--steward-control-bg);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+/* 状态计数、清理与折叠按钮始终成组贴右：有活动任务时由进度轨的弹性空间推开，无进度轨时由这里的 auto 右边距接管。 */
+.steward-fd-pill .steward-fd-stats{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;margin-left:auto}
+.steward-fd-pill .steward-fd-stat{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:18px;min-width:23px;padding:0 6px;border:0;border-radius:99px;background:transparent;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
 .steward-fd-pill .steward-fd-led{display:block;width:5px;height:5px;border-radius:50%;background:currentColor}
-.steward-fd-pill .steward-fd-stat.is-active{color:var(--steward-blue);border-color:var(--steward-blue-border);background:var(--steward-blue-soft)}
-.steward-fd-pill .steward-fd-stat.is-done{color:var(--steward-green);border-color:var(--steward-green-border);background:var(--steward-green-soft)}
-.steward-fd-pill .steward-fd-stat.is-bad{color:var(--steward-red);border-color:var(--steward-red-border);background:var(--steward-red-soft)}
-.steward-fd-pill .steward-fd-telemetry .steward-fd-clear{height:20px;min-width:20px;margin:0;padding:0 4px;border-radius:6px}
+.steward-fd-pill .steward-fd-stat.is-active{color:var(--steward-blue);background:transparent}
+.steward-fd-pill .steward-fd-stat.is-done{color:var(--steward-green);background:transparent}
+.steward-fd-pill .steward-fd-stat.is-bad{color:var(--steward-red);background:transparent}
 .steward-fd-pill .steward-fd-telemetry .steward-fd-chevron{width:14px;height:14px}
 .steward-fd-pill .steward-fd-chevron svg{width:14px;height:14px}
 .steward-fd-pill .steward-fd-filter-count{display:inline-flex;align-items:center;justify-content:center;min-width:15px;height:15px;margin-left:4px;padding:0 3px;border-radius:99px;background:var(--steward-control-bg);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:9px;font-weight:700;line-height:1;color:var(--steward-muted);vertical-align:1px}
@@ -551,8 +676,8 @@ window.__ModuleLoader__.load({
 }
 @container steward-dock (max-width:760px){
   .steward-fd-pill .steward-fd-telemetry{gap:4px;padding:3px 6px 3px 5px}
-  .steward-fd-pill .steward-fd-stats{gap:3px}
-  .steward-fd-pill .steward-fd-stat{min-width:21px;padding:0 4px}
+  .steward-fd-pill .steward-fd-stats{gap:4px}
+  .steward-fd-pill .steward-fd-stat{min-width:21px;padding:0 5px}
   .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.55fr) minmax(0,.95fr) 140px}
   .steward-fd-pill .steward-fd-actions .steward-fd-act-cancel{display:inline-flex}
 }
@@ -562,7 +687,6 @@ window.__ModuleLoader__.load({
 @container steward-dock (max-width:520px){
   .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.55fr) minmax(0,.95fr) 140px}
   .steward-fd-pill .steward-fd-actions .steward-fd-act-cancel,.steward-fd-pill .steward-fd-actions .steward-fd-act-pause,.steward-fd-pill .steward-fd-actions .steward-fd-act-resume{display:inline-flex}
-  .steward-fd-pill .steward-fd-telemetry .steward-fd-clear{display:none}
 }
 
 /* 清晰任务行：大小、速度、剩余时间分列；仅保留「更多」入口，所有操作集中到展开卡片。 */
@@ -580,10 +704,10 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-more{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:18px;margin:0;padding:4.5px 10px;border:0;border-radius:0;background:var(--steward-more-bg)}
 /* 预留的滚动条槽位归子元素自己的盒子：透明右边框+等量负外边距把表头、每一行和「更多」的底色铺到槽位右缘，内容列宽不变且悬停能覆盖整条槽位，不拦截滚动条。 */
 .steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row, .steward-fd-pill .steward-fd-more{margin-right:calc(0px - var(--steward-scroll-gutter,0px));border-right:var(--steward-scroll-gutter,0px) solid transparent;background-clip:border-box}
-.steward-fd-pill .steward-fd-more .steward-fd-btn{height:18px;padding:0 7px;border-radius:5px}
+.steward-fd-pill .steward-fd-more .steward-fd-btn{height:16px;padding:0 7px;border-radius:5px}
 .steward-fd-pill .steward-fd-more .steward-fd-act-pause{color:var(--steward-blue);border-color:var(--steward-blue-border);background:var(--steward-blue-soft)}
 .steward-fd-pill .steward-fd-more .steward-fd-act-resume{font-weight:600}
-.steward-fd-pill .steward-fd-more .steward-fd-act-p-remove{margin-left:auto;border-color:transparent;background:transparent}
+.steward-fd-pill .steward-fd-more .steward-fd-act-p-remove{border-color:var(--steward-red-border);background:transparent}
 .steward-fd-pill .steward-fd-more .steward-fd-act-p-remove:hover:not(:disabled){border-color:var(--steward-red-border);background:var(--steward-red-soft)}
 /* 七列在常规桌面停靠宽度（约 676px）即可完整显示；仅在更窄处退回「大小 / 速度」双行。 */
 @container steward-dock (max-width:660px){
@@ -598,12 +722,88 @@ window.__ModuleLoader__.load({
   .steward-fd-pill .steward-fd-size{grid-area:size}
   .steward-fd-pill .steward-fd-actions{grid-area:actions}
   .steward-fd-pill .steward-fd-more{padding:4.5px 8px;gap:4px}
-  .steward-fd-pill .steward-fd-more .steward-fd-btn{height:18px;padding:0 6px}
+  .steward-fd-pill .steward-fd-more .steward-fd-btn{height:16px;padding:0 6px}
 }
 @container steward-dock (max-width:520px){
   .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.35fr) minmax(134px,1.05fr) 48px;column-gap:5px}
 }
 
+/* ── 20px table rhythm: header, data rows, expanded actions and empty state all match the footer ── */
+.steward-fd-pill{--steward-table-row:20px}
+.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-empty, .steward-fd-pill .steward-fd-row, .steward-fd-pill .steward-fd-more{height:var(--steward-table-row);min-height:var(--steward-table-row);max-height:var(--steward-table-row)}
+.steward-fd-pill .steward-fd-row{align-items:center;padding-top:0;padding-bottom:0;overflow:hidden}
+.steward-fd-pill .steward-fd-empty{padding-top:0;padding-bottom:0;font-size:11px;line-height:19px}
+.steward-fd-pill .steward-fd-row .steward-fd-status{height:16px;padding:0 4px;gap:3px;line-height:1}
+.steward-fd-pill .steward-fd-row .steward-fd-file{height:18px;border-radius:5px}
+.steward-fd-pill .steward-fd-row .steward-fd-file-fill{border-radius:5px 2px 2px 5px}
+.steward-fd-pill .steward-fd-row .steward-fd-file-fill[data-status="completed"]{border-radius:5px}
+.steward-fd-pill .steward-fd-row .steward-fd-file-name{padding:0 6px;line-height:18px}
+.steward-fd-pill .steward-fd-row .steward-fd-pct, .steward-fd-pill .steward-fd-row .steward-fd-speed-cell, .steward-fd-pill .steward-fd-row .steward-fd-eta-cell{line-height:18px}
+.steward-fd-pill .steward-fd-row .steward-fd-size-wide{gap:0}
+.steward-fd-pill .steward-fd-row .steward-fd-size-wide .steward-fd-amount{line-height:18px}
+.steward-fd-pill .steward-fd-row .steward-fd-actions{height:18px;align-items:center}
+.steward-fd-pill .steward-fd-row .steward-fd-btn{height:18px;padding:0 7px}
+.steward-fd-pill .steward-fd-row .steward-fd-actions .steward-fd-btn{border:0;background:transparent}
+.steward-fd-pill .steward-fd-row .steward-fd-file, .steward-fd-pill .steward-fd-row .steward-fd-file-fill, .steward-fd-pill .steward-fd-row .steward-fd-file-fill[data-status="completed"]{border-radius:0}
+/* Expanded actions stay on one compact line; only on extreme widths do they scroll horizontally instead of growing taller. */
+.steward-fd-pill .steward-fd-more{flex-wrap:nowrap;align-items:center;gap:4px;padding:1px 10px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.steward-fd-pill .steward-fd-more::-webkit-scrollbar{display:none}
+.steward-fd-pill .steward-fd-more .steward-fd-btn{height:16px;padding:0 7px}
+.steward-fd-pill .steward-fd-scroll{max-height:160px}
+@container steward-dock (max-width:660px){
+  .steward-fd-pill .steward-fd-scroll{max-height:140px}
+  .steward-fd-pill .steward-fd-row .steward-fd-status{width:16px;height:16px;padding:0;border-radius:4px}
+  .steward-fd-pill .steward-fd-row .steward-fd-size{display:flex;align-items:center;justify-content:center;line-height:18px}
+  /* Size and speed share one line inside the 20px row instead of stacking into a 25px block. */
+  .steward-fd-pill .steward-fd-size-compact{display:flex;flex-direction:row;align-items:center;justify-content:center;gap:5px;min-width:0;max-width:100%;height:18px;overflow:hidden;white-space:nowrap}
+  .steward-fd-pill .steward-fd-size-compact .steward-fd-amount, .steward-fd-pill .steward-fd-size-compact .steward-fd-speed{flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;line-height:18px}
+  .steward-fd-pill .steward-fd-more{padding:1px 8px;gap:4px}
+  .steward-fd-pill .steward-fd-more .steward-fd-btn{height:16px;padding:0 6px}
+}
+/* Telemetry joins the 20px row rhythm; the search/filter bar keeps a 24px lane with slimmer 18px controls centered inside. */
+.steward-fd-pill .steward-fd-telemetry{height:20px;min-height:20px;max-height:20px;padding:0 8px 0 7px}
+.steward-fd-pill .steward-fd-tools{height:24px;min-height:24px;max-height:24px;flex-wrap:nowrap;gap:6px;padding:0 10px;overflow:hidden}
+.steward-fd-pill .steward-fd-search{flex:1 1 150px;min-width:80px;height:18px;padding:0 8px;border-radius:6px;font-size:11px}
+.steward-fd-pill .steward-fd-filters{display:flex;gap:3px;flex:0 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.steward-fd-pill .steward-fd-filters::-webkit-scrollbar{display:none}
+.steward-fd-pill .steward-fd-filter{flex:0 0 auto;height:18px;padding:0 7px;border-radius:5px;line-height:16px}
+.steward-fd-pill .steward-fd-filter-count{height:14px;min-width:14px;margin-left:3px}
+@container steward-dock (max-width:760px){
+  .steward-fd-pill .steward-fd-telemetry{padding:0 6px 0 5px}
+}
+@container steward-dock (max-width:520px){
+  /* Keep both the filename and the compact size + speed readout legible on one line. */
+  .steward-fd-pill .steward-fd-row{grid-template-columns:18px minmax(0,1fr) minmax(0,124px) 44px;column-gap:4px;padding-left:8px;padding-right:8px}
+  .steward-fd-pill .steward-fd-row .steward-fd-size-compact{gap:3px}
+  .steward-fd-pill .steward-fd-row .steward-fd-size-compact .steward-fd-amount, .steward-fd-pill .steward-fd-row .steward-fd-size-compact .steward-fd-speed{font-size:10.5px;letter-spacing:-.005em}
+}
+
+/* ── compact single-step confirmation dialog: task cancel / clear records ───── */
+.steward-fd-confirm-backdrop{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--steward-modal-backdrop);-webkit-backdrop-filter:blur(3px) saturate(.92);backdrop-filter:blur(3px) saturate(.92);animation:steward-confirm-fade .16s ease-out both}
+.steward-fd-confirm{--steward-modal-bg:#ffffff;--steward-modal-border:rgba(66,86,130,.16);--steward-modal-backdrop:rgba(30,42,72,.26);--steward-modal-shadow:0 16px 40px rgba(30,45,85,.2),0 3px 10px rgba(30,45,85,.08),inset 0 1px 0 rgba(255,255,255,.95);--steward-modal-danger-bg:#b83242;--steward-modal-danger-hover:#a02636;--steward-modal-danger-text:#ffffff;font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",ui-sans-serif,system-ui,sans-serif;font-size:12px;line-height:1.45;font-variant-numeric:tabular-nums;color:var(--steward-text)}
+.steward-fd-confirm.steward-fd-dark{--steward-modal-bg:#202536;--steward-modal-border:rgba(170,185,224,.17);--steward-modal-backdrop:rgba(4,7,15,.62);--steward-modal-shadow:0 22px 52px rgba(0,0,0,.55),0 3px 10px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.065);--steward-modal-danger-bg:#f48d99;--steward-modal-danger-hover:#ffa1ab;--steward-modal-danger-text:#2a0d13}
+.steward-fd-confirm, .steward-fd-confirm *{box-sizing:border-box}
+.steward-fd-confirm-card{position:relative;width:min(320px,100%);max-height:calc(100dvh - 24px);overflow:auto;padding:14px 15px 13px;border:1px solid var(--steward-modal-border);border-radius:14px;background:var(--steward-modal-bg);color:var(--steward-text);box-shadow:var(--steward-modal-shadow);outline:none;animation:steward-confirm-rise .2s cubic-bezier(.2,.8,.2,1) both;--confirm-accent:var(--steward-amber);--confirm-soft:var(--steward-amber-soft);--confirm-border:var(--steward-amber-border)}
+.steward-fd-confirm-card[data-tone="danger"]{--confirm-accent:var(--steward-red);--confirm-soft:var(--steward-red-soft);--confirm-border:var(--steward-red-border)}
+.steward-fd-confirm-card::before{content:"";position:absolute;inset:0 0 auto;height:2px;border-radius:14px 14px 0 0;background:linear-gradient(90deg,var(--confirm-accent),transparent 72%);opacity:.82;pointer-events:none}
+.steward-fd-confirm-head{display:flex;align-items:center;gap:9px;min-width:0}
+.steward-fd-confirm-glyph{display:grid;place-items:center;flex:0 0 auto;width:30px;height:30px;border:1px solid var(--confirm-border);border-radius:9px;background:var(--confirm-soft);color:var(--confirm-accent)}
+.steward-fd-confirm-glyph svg{display:block;flex:0 0 auto;width:17px;height:17px}
+.steward-fd-confirm-title{margin:0;min-width:0;color:var(--steward-text);font-family:inherit;font-size:16px;font-weight:650;line-height:1.4;letter-spacing:.005em;text-wrap:balance}
+.steward-fd-confirm-desc{margin:7px 0 0;color:var(--steward-text-2);font-size:12px;font-weight:400;line-height:1.65;text-wrap:pretty}
+.steward-fd-confirm-foot{display:flex;align-items:center;justify-content:flex-end;gap:7px;margin-top:14px}
+.steward-fd-confirm-btn{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;min-width:64px;height:30px;margin:0;padding:0 13px;border:1px solid var(--steward-control-border);border-radius:8px;background:var(--steward-control-bg);color:var(--steward-text-2);font-family:inherit;font-size:12px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,border-color .14s ease,color .14s ease,filter .14s ease,transform .08s ease}
+.steward-fd-confirm-btn:hover{background:var(--steward-control-hover);color:var(--steward-text)}
+.steward-fd-confirm-btn:active{transform:translateY(1px)}
+.steward-fd-confirm-btn:focus-visible{outline:2px solid var(--steward-blue);outline-offset:2px}
+.steward-fd-confirm-btn.is-primary{color:var(--steward-blue);border-color:var(--steward-blue-border);background:var(--steward-blue-soft)}
+.steward-fd-confirm-btn.is-primary:hover{color:var(--steward-blue);border-color:var(--steward-blue-border);background:var(--steward-blue-soft);filter:brightness(1.07)}
+.steward-fd-confirm-btn.is-danger{color:var(--steward-modal-danger-text);border-color:transparent;background:var(--steward-modal-danger-bg);font-weight:650}
+.steward-fd-confirm-btn.is-danger:hover{color:var(--steward-modal-danger-text);background:var(--steward-modal-danger-hover)}
+@keyframes steward-confirm-fade{from{opacity:0}to{opacity:1}}
+@keyframes steward-confirm-rise{from{opacity:0;transform:translateY(7px) scale(.985)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.steward-fd-confirm-backdrop,.steward-fd-confirm-card{animation:none!important}.steward-fd-confirm-btn{transition:none!important}}
+@media (max-width:430px){.steward-fd-confirm-backdrop{padding:10px}.steward-fd-confirm-card{width:min(312px,100%);padding:13px 13px 12px;border-radius:13px}.steward-fd-confirm-btn{flex:1 1 0;min-width:0;height:32px}}
     `
 
     function isDarkUi() {
@@ -739,6 +939,7 @@ window.__ModuleLoader__.load({
       var moreBtnRef = React.useRef(null)
       var panelRef = React.useRef(null)
       var statusKey = task.status || 'queued'
+      function toggleMore() { setMore(function (open) { return !open }) }
       React.useEffect(function () {
         if (!moreOpen) return
         if (panelRef.current) { var first = panelRef.current.querySelector('button'); if (first) first.focus() }
@@ -796,7 +997,8 @@ window.__ModuleLoader__.load({
       function actionButton(action, label, opts) {
         opts = opts || {}
         var key = action + ':' + task.id
-        var disabled = busy === key || busy === 'clear'
+        var clearPending = busy && busy.clear === true
+        var disabled = (busy && busy[key] === true) || clearPending
         return h('button', {
           key: 'action-' + action,
           type: 'button',
@@ -808,11 +1010,12 @@ window.__ModuleLoader__.load({
       }
       function uiButton(key, label, run, opts) {
         opts = opts || {}
+        var clearPending = busy && busy.clear === true
         return h('button', {
           key: key,
           type: 'button',
           className: 'steward-fd-btn steward-fd-act-' + key + (opts.primary ? ' steward-fd-primary' : '') + (opts.danger ? ' steward-fd-danger' : '') + (opts.warn ? ' steward-fd-warn' : ''),
-          ref: opts.ref || undefined, disabled: opts.disabled === true,
+          ref: opts.ref || undefined, disabled: opts.disabled === true || (opts.listAction === true && clearPending) || (opts.busyKey ? (busy && busy[opts.busyKey] === true) : false),
           'aria-expanded': opts.expanded === undefined ? undefined : (opts.expanded ? 'true' : 'false'),
           'aria-controls': opts.controls || undefined,
           title: opts.title || undefined,
@@ -823,13 +1026,13 @@ window.__ModuleLoader__.load({
         warn: true, disabled: !canReroute,
         title: !canReroute ? '任务已结束，无需换源' : (task.status === 'failed' ? '这条下载失败了？点一下让 AI 去找可用的替代链接' : (slow ? '这条链接偏慢？点一下让 AI 去找更快的替代链接' : '让 AI 找一个更快的替代源，并直接交给下载管家下载')),
       })
-      var cancelButton = uiButton('cancel', '取消', function () { setMore(false); props.onAction('cancel', task.id) }, {
-        danger: true, disabled: !canCancel,
+      var cancelButton = uiButton('cancel', '取消', function () { setMore(false); props.onAction('cancel', task.id, moreBtnRef.current || null) }, {
+        danger: true, disabled: !canCancel, listAction: true, busyKey: 'cancel:' + task.id,
         title: canCancel ? '取消下载并立即删除本次已下载的文件' : '任务已结束，无需取消',
       })
       var pauseButton = canPause ? actionButton('pause', '暂停') : null
       var resumeButton = canResume ? actionButton('resume', '继续', { primary: true }) : null
-      var buttons = [uiButton('more', moreOpen ? '收起' : '更多', function () { setMore(!moreOpen) }, { title: moreOpen ? '收起更多操作' : '更多操作：暂停/继续、换源、取消、打开文件或文件夹、复制、移除记录', ref: moreBtnRef, expanded: moreOpen, controls: 'steward-fd-more-' + task.id })]
+      var buttons = [uiButton('more', moreOpen ? '收起' : '更多', toggleMore, { title: moreOpen ? '收起更多操作' : '更多操作：暂停/继续、换源、取消、打开文件或文件夹、复制、移除记录', ref: moreBtnRef, expanded: moreOpen, controls: 'steward-fd-more-' + task.id })]
 
       var panel = null
       if (moreOpen) {
@@ -842,13 +1045,13 @@ window.__ModuleLoader__.load({
         if (task.folder) panelItems.push(uiButton('p-folder', '文件夹', function () { props.onOpen(task, completed && task.filePath ? 'reveal' : 'folder') }))
         if (task.url) panelItems.push(uiButton('p-url', '复制链接', function () { props.onCopy(task.url) }))
         if (task.fileName) panelItems.push(uiButton('p-name', '复制文件名', function () { props.onCopy(task.fileName) }))
-        panelItems.push(uiButton('p-remove', '移除记录', function () { props.onAction('remove', task.id) }, { danger: true, title: '从任务列表移除这条记录（不删除磁盘文件）' }))
+        panelItems.push(uiButton('p-remove', '移除记录', function () { props.onAction('remove', task.id) }, { danger: true, listAction: true, busyKey: 'remove:' + task.id, title: '从任务列表移除这条记录（不删除磁盘文件）' }))
         panel = h('div', { className: 'steward-fd-more', role: 'group', 'aria-label': '更多操作', id: 'steward-fd-more-' + task.id, ref: panelRef }, panelItems)
       }
 
       var metaText = parts.join(' · ')
       return h('div', { className: 'steward-fd-row-wrap', role: 'rowgroup' },
-        h('div', { className: 'steward-fd-row', role: 'row', title: task.filePath || task.fileName || task.id },
+        h('div', { className: 'steward-fd-row', role: 'row', title: task.filePath || task.fileName || task.id, 'aria-expanded': moreOpen ? 'true' : 'false', onClick: toggleMore },
           h('span', { className: 'steward-fd-status', 'data-status': statusKey, role: 'cell', title: statusLabel, 'aria-label': statusLabel },
             h('i', { className: 'steward-fd-status-dot', 'aria-hidden': 'true' }),
             h('span', { className: 'steward-fd-status-icon', 'aria-hidden': 'true' }, STATUS_ICON[statusKey] || '•'),
@@ -876,7 +1079,25 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function measureComposerCardWidth() {
+    // 只有存在进行中、已暂停、排队或失败的任务时才显示顶部进度轨；已完成记录和空列表不占位。
+    function buildHeadlineRail(headline, metaText, headlineSummary) {
+      if (!headline || headline.length === 0) return null
+      return h('span', { className: 'steward-fd-rail-wrap', role: 'group', 'aria-label': '顶部任务进度：' + headlineSummary, title: metaText },
+        h('span', { className: 'steward-fd-rail' },
+          headline.map(function (task) {
+            var taskStatus = task.status || 'queued'
+            var taskProgress = taskPct(task)
+            var taskLabel = STATUS_LABEL[taskStatus] || taskStatus
+            var taskText = (task.fileName || task.id || '任务') + ' · ' + taskLabel + ' ' + Math.round(taskProgress) + '%'
+            return h('span', { key: 'seg-' + task.id, className: 'steward-fd-seg', 'data-status': taskStatus, role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(taskProgress)), 'aria-label': taskText, title: taskText },
+              h('i', { style: { width: taskProgress + '%' } })
+            )
+          })
+        )
+      )
+    }
+
+    function locateComposerCard() {
       try {
         var nodes = document.querySelectorAll('[contenteditable="true"], textarea')
         var bestNode = null
@@ -887,55 +1108,102 @@ window.__ModuleLoader__.load({
           var score = Math.abs((r.left + r.width / 2) - (window.innerWidth / 2)) + Math.max(0, (window.innerHeight * 0.35) - r.top)
           if (score < bestScore) { bestScore = score; bestNode = nodes[i] }
         }
-        if (!bestNode) return 0
+        if (!bestNode) return null
         var el = bestNode
         var best = 0
+        var bestCard = null
         for (var depth = 0; depth < 12 && el && el !== document.body; depth++) {
           var rect = el.getBoundingClientRect()
           if (best > 0 && rect.width > best * 1.28 + 24) break
           var cs = window.getComputedStyle(el)
           var bg = cs.backgroundColor || ''
           var radius = parseFloat(cs.borderTopLeftRadius || '0')
-          if (rect.width > 260 && radius >= 8 && bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') best = rect.width
+          if (rect.width > 260 && radius >= 8 && bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') { best = rect.width; bestCard = el }
           el = el.parentElement
         }
-        return best
+        return bestCard ? { node: bestCard, width: best } : null
       } catch (error) { /* ignore */ }
-      return 0
+      return null
     }
+    function measureComposerCardWidth() {
+      var found = locateComposerCard()
+      return found ? found.width : 0
+    }
+    // Hooks must be called unconditionally. The bridge is a separate component
+    // that only mounts when the host supplies useInput, so toggling the prop can
+    // never change TaskBarView's hook order.
     function TaskBar(props) {
+      if (typeof props.useInput === 'function') return h(TaskBarDraftBridge, { hostProps: props })
+      return h(TaskBarView, Object.assign({}, props, { currentDraft: '' }))
+    }
+    function TaskBarDraftBridge(props) {
+      var hostProps = props.hostProps
+      var draft = hostProps.useInput(function (state) { return state && typeof state.draft === 'string' ? state.draft : '' })
+      return h(TaskBarView, Object.assign({}, hostProps, { currentDraft: draft }))
+    }
+    function TaskBarView(props) {
       props = props || {}
       var dark = useStewardTheme()
       var hasInputActions = !!(props.inputActions && typeof props.inputActions.setDraft === 'function')
-      var currentDraft = ''
-      if (typeof props.useInput === 'function') {
-        currentDraft = props.useInput(function (state) { return state && typeof state.draft === 'string' ? state.draft : '' })
-      }
+      var currentDraft = typeof props.currentDraft === 'string' ? props.currentDraft : ''
       var feed = useTaskFeed()
       var tasks = feed.state.tasks
       var notice = feed.notice
-      var expandPair = React.useState(function () {
-        try { return window.localStorage.getItem(LS_KEY) === '1' } catch (error) { return false }
-      })
+      // Every fresh mount starts minimized. Expansion is session-local UI
+      // state and must not be restored from localStorage on page startup.
+      var expandPair = React.useState(false)
       var expanded = expandPair[0]
       var setExpanded = expandPair[1]
-      var [busy, setBusy] = React.useState('')
+      var [busy, setBusy] = React.useState({})
+      var busyRef = React.useRef({})
       var [composerCardWidth, setComposerCardWidth] = React.useState(0)
       var [searchText, setSearchText] = React.useState('')
       var [statusFilter, setStatusFilter] = React.useState('all')
+      var [confirmDialog, setConfirmDialog] = React.useState(null)
       var scrollRef = React.useRef(null)
 
       React.useEffect(function () {
+        var frame = 0
+        var observed = null
+        var observer = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null
+        function cancelFrame() {
+          if (!frame) return
+          if (typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(frame)
+          else window.clearTimeout(frame)
+          frame = 0
+        }
+        function schedule() {
+          if (frame) return
+          frame = typeof window.requestAnimationFrame === 'function'
+            ? window.requestAnimationFrame(measure)
+            : window.setTimeout(measure, 16)
+        }
         function measure() {
-          var width = Math.round(measureComposerCardWidth() || 0)
+          frame = 0
+          var found = locateComposerCard()
+          if (observer && found && observed !== found.node) {
+            if (observed) { try { observer.unobserve(observed) } catch (error) { /* ignore */ } }
+            observer.observe(found.node)
+            observed = found.node
+          }
+          var width = Math.round((found ? found.width : 0) || 0)
           setComposerCardWidth(function (prev) { return prev === width ? prev : width })
         }
         measure()
+        if (observer) {
+          // Follow the real composer card: it can change width while the window is dragging, animating or toggling its sidebar.
+          try { observer.observe(document.documentElement) } catch (error) { /* ignore */ }
+        }
+        // Fallback only for hosts without ResizeObserver, or for discovering a replaced composer node.
         var timer = window.setInterval(measure, 1200)
-        window.addEventListener('resize', measure)
+        window.addEventListener('resize', schedule)
+        if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') window.visualViewport.addEventListener('resize', schedule)
         return function () {
+          cancelFrame()
+          if (observer) observer.disconnect()
           window.clearInterval(timer)
-          window.removeEventListener('resize', measure)
+          window.removeEventListener('resize', schedule)
+          if (window.visualViewport && typeof window.visualViewport.removeEventListener === 'function') window.visualViewport.removeEventListener('resize', schedule)
         }
       }, [])
 
@@ -972,14 +1240,60 @@ window.__ModuleLoader__.load({
       function toggle() {
         var next = !expanded
         setExpanded(next)
-        try { window.localStorage.setItem(LS_KEY, next ? '1' : '0') } catch (error) { /* ignore */ }
       }
 
-      function run(action, id) {
-        if (action === 'cancel' && !confirmCancelTask(tasks.find(function (item) { return item && item.id === id }))) return
-        var key = action + ':' + (id || 'clear')
-        setBusy(key)
-        feed.act(action, id).catch(function () { /* notice is already surfaced by the hook */ }).then(function () { setBusy('') })
+      function executeAction(action, id) {
+        var key = action === 'clear' ? 'clear' : action + ':' + id
+        var pending = busyRef.current
+        // Clearing walks the whole finished list on the server. Hold it while any
+        // mutation is in flight, and hold every list mutation while clearing.
+        if (pending[key] === true) return
+        if (action === 'clear' && Object.keys(pending).length > 0) return
+        if (action !== 'clear' && pending.clear === true) return
+        var next = Object.assign({}, pending)
+        next[key] = true
+        busyRef.current = next
+        setBusy(next)
+        Promise.resolve()
+          .then(function () { return feed.act(action, id) })
+          .catch(function () { /* notice is already surfaced by the hook */ })
+          .then(function () {
+            var after = Object.assign({}, busyRef.current)
+            delete after[key]
+            busyRef.current = after
+            setBusy(after)
+          })
+      }
+
+      function run(action, id, returnFocus) {
+        var pending = busyRef.current
+        if (action === 'cancel') {
+          if (pending.clear === true || pending['cancel:' + id] === true) return
+          var cancelModel = cancelConfirmModel(tasks.find(function (item) { return item && item.id === id }))
+          if (!cancelModel) return
+          setConfirmDialog({ kind: 'cancel', id: id, model: cancelModel, returnFocus: returnFocus || null })
+          return
+        }
+        if (action === 'clear') {
+          if (Object.keys(pending).length > 0) return
+          var clearModel = clearConfirmModel(finished.length)
+          if (!clearModel) return
+          var trigger = typeof document !== 'undefined' ? document.activeElement : null
+          setConfirmDialog({ kind: 'clear', id: '', model: clearModel, returnFocus: returnFocus || trigger || null })
+          return
+        }
+        executeAction(action, id)
+      }
+
+      function dismissConfirm() {
+        setConfirmDialog(null)
+      }
+
+      function confirmProceed() {
+        if (!confirmDialog) return
+        var approved = confirmDialog
+        setConfirmDialog(null)
+        executeAction(approved.kind, approved.id)
       }
 
       function openTask(task, what) {
@@ -1106,8 +1420,9 @@ window.__ModuleLoader__.load({
         var taskStatus = task.status || 'queued'
         return (task.fileName || task.id || '任务') + ' ' + (STATUS_LABEL[taskStatus] || taskStatus) + ' ' + Math.round(taskPct(task)) + '%'
       }).join('；')
+      var pendingCount = Object.keys(busy).length
 
-      return h('div', {
+      return h(React.Fragment, null, h('div', {
         className: 'steward-fd-pill ' + themeClass,
         'data-expanded': expanded ? 'true' : 'false',
         'data-notice': notice !== '' ? 'true' : 'false',
@@ -1132,19 +1447,7 @@ window.__ModuleLoader__.load({
           },
           h('span', { className: 'steward-fd-orb', 'data-state': orbPct === null ? 'idle' : 'active', 'aria-hidden': 'true' }, h(ProgressOrb, { pct: orbPct })),
           orbPct === null ? null : h('span', { className: 'steward-fd-orb-pct', 'aria-hidden': 'true' }, Math.round(orbPct) + '%'),
-          h('span', { className: 'steward-fd-rail-wrap', role: 'group', 'aria-label': '顶部任务进度：' + (headlineSummary || '暂无进行中、已暂停或失败的下载'), title: metaText },
-            h('span', { className: 'steward-fd-rail', 'data-empty': headline.length === 0 ? 'true' : 'false' },
-              headline.map(function (task) {
-                var taskStatus = task.status || 'queued'
-                var taskProgress = taskPct(task)
-                var taskLabel = STATUS_LABEL[taskStatus] || taskStatus
-                var taskText = (task.fileName || task.id || '任务') + ' · ' + taskLabel + ' ' + Math.round(taskProgress) + '%'
-                return h('span', { key: 'seg-' + task.id, className: 'steward-fd-seg', 'data-status': taskStatus, role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(taskProgress)), 'aria-label': taskText, title: taskText },
-                  h('i', { style: { width: taskProgress + '%' } })
-                )
-              })
-            )
-          ),
+          buildHeadlineRail(headline, metaText, headlineSummary),
           h('span', { className: 'steward-fd-stats' },
             h('span', { className: 'steward-fd-stat is-active', title: activeCount + ' 个进行中', 'aria-label': activeCount + ' 个进行中' }, h('i', { className: 'steward-fd-led', 'aria-hidden': 'true' }), activeCount),
             h('span', { className: 'steward-fd-stat is-done', title: completed + ' 个已完成', 'aria-label': completed + ' 个已完成' }, h('i', { className: 'steward-fd-led', 'aria-hidden': 'true' }), completed),
@@ -1152,12 +1455,13 @@ window.__ModuleLoader__.load({
           ),
           notice === '' ? null : h('span', { className: 'steward-fd-warn-badge', title: notice, 'aria-label': notice, role: 'status' }, '!'),
           finished.length > 0
-            ? h('button', {
-                key: 'clear', type: 'button', className: 'steward-fd-clear',
-                title: '清理界面：移除 ' + finished.length + ' 条已结束任务记录（不删除文件）',
+              ? h('button', {
+                  key: 'clear', type: 'button', className: 'steward-fd-clear',
+                  disabled: pendingCount > 0,
+                  title: '清理界面：移除 ' + finished.length + ' 条已结束任务记录（不删除文件）',
                 'aria-label': '清理界面：清除已结束任务记录',
                 onClick: function (event) { if (event.stopPropagation) event.stopPropagation(); event.preventDefault(); run('clear', '') },
-              }, h(TrashIcon), h('span', { className: 'steward-fd-clear-label' }, '清理 ' + finished.length))
+              }, h(TrashIcon))
             : null,
           h('span', { className: 'steward-fd-chevron', 'aria-hidden': 'true' }, h(Chevron))
         ),
@@ -1196,7 +1500,14 @@ window.__ModuleLoader__.load({
                 )
               ),
               h('div', { className: 'steward-fd-foot' },
-                h('span', null, '任务由下载管家托管'),
+                h('span', { className: 'steward-fd-foot-credit' },
+                  h('span', null, '任务由'),
+                  h('span', { className: 'steward-fd-foot-brand' },
+                    h('span', { className: 'steward-fd-foot-icon', 'aria-hidden': 'true' }, h(StewardPanelIcon, { size: 15 })),
+                    h('span', null, '下载管家')
+                  ),
+                  h('span', null, '托管')
+                ),
                 h('span', { className: 'steward-fd-foot-right' },
                   h('span', { className: 'steward-fd-foot-note' }, '清理仅移除界面记录，不删除磁盘文件'),
                   feed.state.version ? h('span', { className: 'steward-fd-version', title: 'dsh-dl-steward 插件版本' }, 'v' + feed.state.version) : null
@@ -1204,6 +1515,10 @@ window.__ModuleLoader__.load({
               )
             )
           : null
+        ),
+        confirmDialog ? h(StewardConfirm, {
+          model: confirmDialog.model, themeClass: themeClass, returnFocus: confirmDialog.returnFocus || null, onCancel: dismissConfirm, onConfirm: confirmProceed,
+        }) : null
       )
     }
 
@@ -1742,6 +2057,7 @@ window.__ModuleLoader__.load({
       var [notice, setNotice] = React.useState('')
       var [ghdInfo, setGhdInfo] = React.useState({ available: false, installed: null, enabled: null })
       var [picking, setPicking] = React.useState(false)
+      var [sslConfirm, setSslConfirm] = React.useState(false)
       var [urlsText, setUrlsText] = React.useState('')
       var [submitting, setSubmitting] = React.useState(false)
       var [linkError, setLinkError] = React.useState('')
@@ -1954,6 +2270,13 @@ window.__ModuleLoader__.load({
         chooseDirectory(pluginContext).then(function (folder) {
           if (typeof folder === 'string' && folder.trim() !== '') {
             setDraft(function (prev) { return mergePickedDirectory(prev, folder) })
+            setFieldErrors(function (prev) {
+              if (!prev || (!prev.defaultDir && !prev.allowedRoots)) return prev
+              var next = Object.assign({}, prev)
+              delete next.defaultDir
+              delete next.allowedRoots
+              return next
+            })
             flash('已选择默认下载目录并加入允许保存范围，点击保存后生效')
           }
           return true
@@ -2145,7 +2468,7 @@ window.__ModuleLoader__.load({
             )
           ),
           h('div', { className: 'steward-fd-card' + (draft.verifySsl === false ? ' steward-fd-ssl-warning' : '') },
-            h(StewardSwitch, { label: '校验 HTTPS 证书', hint: '默认开启。仅在自签证书或本地调试代理场景关闭；关闭会降低连接安全性。', checked: draft.verifySsl !== false, disabled: disabled, onChange: function (v) { if (v === false && typeof window.confirm === 'function' && !window.confirm('关闭 HTTPS 证书校验会降低连接安全性，可能被中间人劫持流量。\n确定要关闭吗？')) return; setField('verifySsl', v) } }),
+            h(StewardSwitch, { label: '校验 HTTPS 证书', hint: '默认开启。仅在自签证书或本地调试代理场景关闭；关闭会降低连接安全性。', checked: draft.verifySsl !== false, disabled: disabled, onChange: function (v) { if (v === false) setSslConfirm(true); else setField('verifySsl', true) } }),
             draft.verifySsl === false ? h('div', { className: 'steward-fd-danger-note', role: 'alert' }, h('strong', null, '风险警示：'), '已关闭 HTTPS 证书校验，连接可能被中间人劫持。建议仅在本机调试或可信代理下临时使用。') : null
           ),
         )
@@ -2284,6 +2607,14 @@ window.__ModuleLoader__.load({
             )
           )
         )
+        ,
+        sslConfirm ? h(StewardConfirm, {
+          model: { kind: 'ssl', tone: 'danger', title: '关闭 HTTPS 证书校验？', description: '关闭后会降低连接安全性，可能被中间人劫持流量。确定要关闭吗？', safeLabel: '保持开启', actionLabel: '关闭校验' },
+          themeClass: darkTheme ? 'steward-fd-dark' : 'steward-fd-light',
+          get returnFocus() { return typeof document !== 'undefined' ? document.getElementById('steward-setting-verifySsl') : null },
+          onCancel: function () { setSslConfirm(false) },
+          onConfirm: function () { setSslConfirm(false); setField('verifySsl', false) },
+        }) : null
       )
     }
 
@@ -2332,6 +2663,9 @@ window.__ModuleLoader__.load({
       chooseDirectory: chooseDirectory,
       mergePickedDirectory: mergePickedDirectory,
       sortTasksForDisplay: sortTasksForDisplay,
+      cancelConfirmModel: cancelConfirmModel,
+      clearConfirmModel: clearConfirmModel,
+      StewardConfirm: StewardConfirm,
       headlineTasks: headlineTasks,
       taskTransferMetrics: taskTransferMetrics,
       overallDownloadPercent: overallDownloadPercent,
@@ -2340,6 +2674,8 @@ window.__ModuleLoader__.load({
       validateSettingsDraft: validateSettingsDraft,
       fieldForSettingsError: fieldForSettingsError,
       sameDraft: sameDraft,
+      TaskRow: TaskRow,
+      buildHeadlineRail: buildHeadlineRail,
     }
     return plugin
   },
