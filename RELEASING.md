@@ -2,14 +2,15 @@
 
 面向维护者。`dsh-dl-steward` 有三个对外交付面：GitHub 源码、npm 包、DSH 插件市场条目。每次发布要保证三处的版本、能力说明与 `CHANGELOG.md` 一致。
 
-## 0.4.0 发布快照（2026-12-20）
+## 0.4.1 发布快照（2026-12-21）
 
 | 位置 | 版本 / 状态 |
 | --- | --- |
-| 源码 | `0.4.0`，按独立审计整体加固安全、可靠性、平台生命周期与可访问性 |
-| GitHub `main` | 由 DSH「GitHub 工作台」`/github-desk/push` 推送本次发布提交；默认分支 `main` |
-| npm | `dsh-dl-steward@0.4.0`，registry `https://registry.npmjs.org/`，`access: public` |
-| 插件市场 | [收录申请 #24085](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/24085) 由上游审核；是否上架以市场页面为准，不把申请当作已收录 |
+| 源码 | `0.4.1`，定点修复本机 Node/Python 请求误拦、热重载异步收尾、下载文件发布竞态与无硬链接卷回退、默认目录联接点越界和设置页 HTTP 状态误报 |
+| GitHub `main` | 发布提交 `035e7f3`，默认分支 `main`；标签与 Release 均为 `v0.4.1` |
+| npm | `dsh-dl-steward@0.4.1`，registry `https://registry.npmjs.org/`，`access: public`，npm `latest` |
+| GitHub Release | `v0.4.1` 已设为 Latest，正文取自本仓库 `CHANGELOG.md` 的 `0.4.1` 节；市场条目更新日志与 Release 正文同源 |
+| 插件市场 | [收录申请 #24085](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/24085) 尚未收录（截至 2026-12-20 上游无条目）；0.4.1 未重复提交申请，不把申请当作已收录 |
 
 凭据只保存在本机：GitHub PAT 在 `~/.dsh/github-desk.json`，npm 登录信息在用户 `.npmrc`。不要把 token、cookie 或认证头写入仓库、命令行历史、tarball 或发布说明。
 
@@ -17,7 +18,7 @@
 
 1. `package.json` 的 `name/version/private/publishConfig` 正确，`files` 只包含运行文件、图标与文档；测试、基准结果、`.local`、`design` 草稿、`RELEASING.md` 不进 npm 包。
 2. 更新 `CHANGELOG.md` 对应版本节；中英文 README 的版本、安装命令和功能说明保持一致。
-3. 跑全量 Node 回归：0.4.0 为 **262 项：261 通过、1 项环境性跳过、0 失败**。
+3. 跑全量 Node 回归：0.4.1 为 **283 项：282 通过、1 项环境性跳过、0 失败**。
 4. `node --check index.js`、`node --check client.js`、`git diff --check` 通过；`npm pack --dry-run --json` 文件清单包含新增回归测试之外的同一组 42 个发布文件。
 5. 确认仓库目录没有忽略文件（尤其是 `design/`）：GitHub 工作台按目录上传，跳过列表只有 `.git`、`node_modules`、`.next`、`dist`、`build`、`.cache`。临时移走被忽略的草稿，推送后再恢复。
 
