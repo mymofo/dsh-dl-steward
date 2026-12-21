@@ -17,6 +17,39 @@ test('guard: reported local Node API query with string concatenation and Array#j
   assert.equal(guardToolCallDetailed(pwsh(REPORTED_LOCAL_QUERY)), undefined)
 })
 
+test('guard: localhost template targets may start with a proven loopback constant, including stdin scripts', () => {
+  const stdinScript = [
+    "@'",
+    "const base = 'http://localhost:8899'",
+    "const id = 'job-1'",
+    'const response = await fetch(`${base}/api/jobs/${id}`)',
+    "console.log('HTTP ' + response.status)",
+    "'@ | node --input-type=module",
+  ].join('\n')
+  const inline = `node --input-type=module -e "const base='http://localhost:8899'; fetch(\`\${base}/api/jobs/\${id}\`)"`
+  for (const command of [stdinScript, inline]) {
+    const result = analyzeCommand(command)
+    assert.equal(result.blocked, false, command + ' -> ' + JSON.stringify(result))
+    assert.equal(result.localOnly, true, command)
+    assert.equal(guardToolCall(pwsh(command)), undefined, command)
+  }
+})
+
+test('guard: template interpolation still cannot change a loopback origin before a path delimiter', () => {
+  const commands = [
+    "node -e \"const base='http://127.0.0.1:8899'; fetch(`${base}:80@example.org/`)\"",
+    "node -e \"const base='http://127.0.0.1:8899'; fetch(`${base}.example.org/`)\"",
+    "node -e \"const base='http://127.0.0.1:8899'; fetch(`${process.env.REMOTE}/api`)\"",
+    "node -e \"const base='http://127.0.0.1:8899'; const rest='@example.org/x'; fetch(`${base}${rest}`)\"",
+  ]
+  for (const command of commands) {
+    const result = analyzeCommand(command)
+    assert.equal(result.blocked, true, command + ' -> ' + JSON.stringify(result))
+    assert.equal(result.kind, 'network-target-unverified', command)
+    assert.equal(result.localOnly, undefined, command)
+  }
+})
+
 test('guard: local script network targets may use local prefixes, constants, templates and joins', () => {
   const commands = [
     `node -e "const id='job-1'; fetch('http://127.0.0.1:8899/api/jobs/' + id).then(r=>r.text())"`,
