@@ -39,13 +39,13 @@ test('download origin is normalized, visible in snapshots and survives restart',
     assert.equal(first.get(id).origin.label, 'DSH 插件管理器')
     assert.equal(first.get(first.submit(base + '/default.bin', { name: 'default.bin' }).id).origin.kind, 'api')
     await first.flushState()
-  } finally { first.dispose(); await close(server) }
+  } finally { await first.dispose(); await close(server) }
   const second = await makeManager(root)
   try {
     const restored = second.get(id)
     assert.deepEqual(restored.origin, { kind: 'plugin_manager', label: 'DSH 插件管理器' })
     assert.deepEqual(second.get(second.list().find((item) => item.fileName === 'default.bin').id).origin, { kind: 'api', label: 'DSH / API' })
-  } finally { second.dispose() }
+  } finally { await second.dispose() }
 })
 
 test('diagnostic bundle redacts signed URLs, credentials, headers and local paths', async () => {
@@ -70,7 +70,7 @@ test('diagnostic bundle redacts signed URLs, credentials, headers and local path
     for (const secret of ['SECRET', 'VERY-SECRET', 'HEADER-SECRET', root, manager.defaultDir, 'artifact.bin?']) assert.equal(text.includes(secret), false, 'bundle leaked ' + secret)
     assert.equal(text.includes('artifact.bin'), false)
     assert.equal(bundle.tasks[0].index, 1)
-  } finally { manager.dispose(); await close(server) }
+  } finally { await manager.dispose(); await close(server) }
 })
 
 test('orphan partial scanner is confined to roots, spares tracked/resumable files, and cleanup respects age', async () => {
@@ -107,5 +107,5 @@ test('orphan partial scanner is confined to roots, spares tracked/resumable file
     assert.equal(await fsp.readFile(unrelated, 'utf8'), 'not a partial')
     assert.equal(await fsp.stat(tracked).then(() => true, () => false), true)
     assert.equal(await fsp.stat(unrelated).then(() => true, () => false), true)
-  } finally { manager.dispose() }
+  } finally { await manager.dispose() }
 })

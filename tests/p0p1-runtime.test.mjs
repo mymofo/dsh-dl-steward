@@ -162,15 +162,15 @@ test('settings: GitHub mirror prefixes validate, canonicalize and persist withou
     const saved = await updateSettings(manager, { githubMirrors: ['https://mirror.example/', 'off'] })
     assert.equal(saved.githubMirrors, 'https://mirror.example/')
     assert.deepEqual(manager.githubMirrors, ['https://mirror.example/'])
-    manager.dispose()
+    await manager.dispose()
     const reloaded = await makeManager(root)
     try {
       const { loadSettings } = await import('../lib/settings.js')
       const snap = loadSettings(reloaded)
       assert.equal(snap.githubMirrors, 'https://mirror.example/')
       assert.deepEqual(reloaded.githubMirrors, ['https://mirror.example/'])
-    } finally { reloaded.dispose() }
-  } finally { try { manager.dispose() } catch { /* already disposed for reload */ } }
+    } finally { await reloaded.dispose() }
+  } finally { try { await manager.dispose() } catch { /* already disposed for reload */ } }
 })
 
 test('agent receipts: get exposes actionable diagnostics and successful remove is not reported as no-task', async () => {

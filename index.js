@@ -844,10 +844,16 @@ export function apply(ctx) {
     try { ctx.logger?.warn?.('[dl-steward] Failed to schedule GHD conflict guard: ' + errorMessage(error)) } catch { /* ignore */ }
   }
 
-  ctx.effect(() => () => {
+  ctx.effect(() => async () => {
     try { sdk.dispose() } catch { /* ignore */ }
     try { detachAudit() } catch { /* ignore */ }
-    try { manager.dispose() } catch { /* ignore */ }
+    try {
+      await manager.dispose()
+    } catch (error) {
+      // Cleanup must not turn into an unhandled rejection if final state
+      // persistence fails, but it must still wait before releasing the lock.
+      try { ctx.logger?.warn?.('[dl-steward] Failed to flush state during cleanup: ' + errorMessage(error)) } catch { /* ignore */ }
+    }
   }, 'dl-steward: downloader cleanup')
 }
 

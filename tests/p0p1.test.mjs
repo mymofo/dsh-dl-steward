@@ -568,7 +568,7 @@ test('state: persisted segment offsets survive a manager restart and resume with
     assert.equal(before.status, 'paused')
     const committed = before.received
     const servedBeforeRestart = bytesServed
-    first.dispose(); first = null
+    await first.dispose(); first = null
     second = await makeManager(root, { connections: 2 })
     const restored = second.get(task.id)
     assert.equal(restored.status, 'paused')
@@ -580,7 +580,7 @@ test('state: persisted segment offsets survive a manager restart and resume with
     assert.deepEqual(await fsp.readFile(done.filePath), payload)
     assert.ok(bytesServed - servedBeforeRestart < payload.length - committed + 8192, 'restart must not redownload already committed bytes')
     assert.ok(done.completionProof.segments.length >= 2)
-  } finally { if (first) first.dispose(); if (second) second.dispose(); await srv.close() }
+  } finally { if (first) await first.dispose(); if (second) await second.dispose(); await srv.close() }
 })
 
 test('governance: multiple tasks share one per-host connection budget and report waiting', async () => {

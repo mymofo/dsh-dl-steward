@@ -108,7 +108,8 @@ function slowPublisher(payload, { firstChunk = 8 * 1024, interval = 8, etag = '"
 }
 
 // ---------------------------------------------------------------------------
-// REL-01: disposed generations permanently lose the right to touch state.
+// REL-01: disposal retires the state owner only after the old run loop and its
+// file writes settle. The successor must reopen the same partial prefix safely.
 // ---------------------------------------------------------------------------
 test('REL-01 dispose during an in-flight fh.write: old generation cannot overwrite successor state, emit, or count bytes', async () => {
   const oldPayload = crypto.randomBytes(192 * 1024)
@@ -116,6 +117,7 @@ test('REL-01 dispose during an in-flight fh.write: old generation cannot overwri
   const root = await tempRoot()
   const first = makeManager(root, { persist: true, connections: 1 })
   let second = null
+  let disposing = null
   const gate = deferred(); const writeStarted = deferred()
   let restoreOpen = null
   try {
@@ -142,50 +144,48 @@ test('REL-01 dispose during an in-flight fh.write: old generation cannot overwri
     const oldEvents = []
     first.on('task', (snap) => oldEvents.push(snap.status))
     const oldRevision = first.revision
-    first.dispose()
+    disposing = first.dispose()
+    assert.equal(first.dispose(), disposing, 'dispose must be idempotent while retirement is pending')
     assert.equal(oldRaw.status, 'paused')
-    // Old generation calls after dispose must be inert.
+    // The old generation loses publication rights synchronously. Its run loop
+    // may still be unwinding an in-flight file write until the gate is opened.
     first._emit(oldRaw, true)
     first._updateSpeed(oldRaw)
     first._schedulePersist(true)
     await first.flushState().catch(() => {})
     assert.equal(first.revision, oldRevision, '_emit after dispose must not advance the old owner revision')
-    assert.equal(first._dirty, false, 'post-dispose scheduling must not mark the retired owner dirty')
     assert.equal(oldRaw.received, receivedAtDispose)
-
-    second = makeManager(root, { persist: true, connections: 1, resumeInterrupted: false })
-    const fresh = second.submit(srv.url + '/new-model.bin', { name: 'new.bin', conflict: 'overwrite' })
-    const done = (await second.wait(fresh.id, 8000)).tasks[0]
-    assert.equal(done.status, 'completed', JSON.stringify(done))
-    await second.flushState()
-    const before = await fsp.readFile(second.stateFile, 'utf8')
-    const parsedBefore = JSON.parse(before)
-    assert.equal(parsedBefore.owner, second._instanceId)
-    assert.ok(parsedBefore.tasks.some((t) => t.id === fresh.id && t.status === 'completed'))
-
+    assert.throws(() => makeManager(root, { persist: true }), (error) => error.code === 'STEWARD_STATE_LOCKED',
+      'successor acquired the state lock while an old file write was still in flight')
     gate.resolve()
-    await sleep(250)
-    // Flush again through the successor to make sure nothing old is still racing.
+    await disposing
+    assert.equal(first._dirty, false, 'the final flush should leave the retired manager clean')
+
+    // The same partial file must now be resumed from the prefix the old write
+    // actually committed, not while that write is racing a second file handle.
+    second = makeManager(root, { persist: true, connections: 1, resumeInterrupted: true })
+    await waitFor(() => ['completed', 'failed'].includes(second.get(task.id).status), 8000, 'successor resume settlement')
+    const done = second.get(task.id)
+    assert.equal(done.status, 'completed', JSON.stringify(done))
+    assert.deepEqual(await fsp.readFile(path.join(root, 'downloads', 'old.bin')), oldPayload)
     await second.flushState()
     const after = await fsp.readFile(second.stateFile, 'utf8')
     const parsedAfter = JSON.parse(after)
     assert.equal(parsedAfter.owner, second._instanceId, 'disposed generation replaced successor state')
-    assert.deepEqual(parsedAfter.tasks, parsedBefore.tasks, 'disposed generation replaced successor tasks')
-    assert.ok(parsedAfter.tasks.some((t) => t.id === fresh.id && t.status === 'completed'))
-    assert.ok(parsedAfter.tasks.some((t) => t.id === task.id && t.status === 'paused'))
+    assert.ok(parsedAfter.tasks.some((t) => t.id === task.id && t.status === 'completed'))
     assert.equal(oldEvents.length, 0, 'disposed generation emitted task events: ' + oldEvents.join(','))
     assert.equal(oldRaw.received, receivedAtDispose, 'in-flight write after dispose must not mutate progress')
     assert.equal(oldRaw.status, 'paused')
   } finally {
     gate.resolve()
     if (restoreOpen) restoreOpen()
-    try { first.dispose() } catch {}
-    if (second) second.dispose()
+    try { await (disposing || first.dispose()) } catch {}
+    if (second) await second.dispose()
     await srv.close()
   }
 })
 
-test('REL-01 dispose during an in-flight async state publish cannot overwrite the successor state file', async () => {
+test('REL-01 dispose retires an in-flight async state publish before releasing the successor lock', async () => {
   const payload = crypto.randomBytes(32 * 1024)
   const srv = await startServer((req, res) => { res.writeHead(200, { 'content-length': payload.length, etag: '"v1"' }); res.end(payload) })
   const root = await tempRoot()
@@ -216,15 +216,16 @@ test('REL-01 dispose during an in-flight async state publish cannot overwrite th
     await renameStarted.promise
     // Add a pending change so dispose writes a state that differs from the stale snapshot.
     first._emit(first.tasks.get(a.id), true)
-    first.dispose()
+    const disposing = first.dispose()
+    gate.resolve()
+    await disposing
+    await staleSave
     second = makeManager(root, { persist: true, resumeInterrupted: false })
     const b = second.submit(srv.url + '/b.bin', { name: 'b.bin' })
     assert.equal((await second.wait(b.id, 5000)).tasks[0].status, 'completed')
     await second.flushState()
     const before = await fsp.readFile(second.stateFile, 'utf8')
     assert.ok(JSON.parse(before).tasks.some((t) => t.id === b.id && t.status === 'completed'))
-    gate.resolve()
-    await staleSave
     await sleep(150)
     const after = await fsp.readFile(second.stateFile, 'utf8')
     assert.equal(after, before, 'stale async flush renamed its temp file over the successor state')
@@ -233,8 +234,8 @@ test('REL-01 dispose during an in-flight async state publish cannot overwrite th
   } finally {
     gate.resolve()
     if (restoreRename) restoreRename()
-    try { first.dispose() } catch {}
-    if (second) second.dispose()
+    try { await first.dispose() } catch {}
+    if (second) await second.dispose()
     await srv.close()
   }
 })
@@ -369,7 +370,7 @@ async function leftovers(root, name) {
   return (await fsp.readdir(dir)).filter((entry) => entry.startsWith(name + '.steward.bak') || entry.startsWith(name + '.steward.part'))
 }
 
-test('REL-03 overwrite: rename failure keeps old final intact and leaves the new bytes resumable; eventual failure is visible', async () => {
+test('REL-03 overwrite: atomic link failure keeps old final intact and leaves the new bytes resumable; eventual failure is visible', async () => {
   const oldBytes = Buffer.from('OLD-FINAL-' + 'x'.repeat(4096))
   const newBytes = crypto.randomBytes(80 * 1024)
   const srv = await startServer(rangePublisher(() => newBytes))
@@ -379,12 +380,17 @@ test('REL-03 overwrite: rename failure keeps old final intact and leaves the new
   await fsp.writeFile(final, oldBytes)
   const manager = makeManager(root, { conflict: undefined })
   let restore = null
+  let restoreOpen = null
   try {
-    restore = await patchPromiseMethod('rename', (orig) => async function (from, to) {
+    restore = await patchPromiseMethod('link', (orig) => async function (from, to) {
       if (String(to) === final && String(from).endsWith('.steward.part')) {
         throw Object.assign(new Error('simulated sharing violation'), { code: 'EPERM' })
       }
       return orig.call(fsp, from, to)
+    })
+    restoreOpen = await patchPromiseMethod('open', (orig) => async function (file, flags, ...rest) {
+      if (String(file) === final && String(flags).includes('x')) throw Object.assign(new Error('simulated publish denial'), { code: 'EACCES' })
+      return orig.call(fsp, file, flags, ...rest)
     })
     const task = manager.submit(srv.url + '/app.bin', { name: 'app.bin', conflict: 'overwrite' })
     const result = await manager.wait(task.id, 6000)
@@ -405,7 +411,30 @@ test('REL-03 overwrite: rename failure keeps old final intact and leaves the new
     assert.equal(done.status, 'completed', JSON.stringify(done))
     assert.deepEqual(await fsp.readFile(final), newBytes)
     assert.deepEqual((await fsp.readdir(path.join(root, 'downloads'))).filter((n) => n.includes('.steward')), [])
-  } finally { if (restore) restore(); manager.dispose(); await srv.close() }
+  } finally { if (restore) restore(); restoreOpen?.(); manager.dispose(); await srv.close() }
+})
+
+test('REL-03 overwrite on a volume without hard links publishes through the exclusive copy fallback', async () => {
+  const oldBytes = Buffer.from('OLD-NO-HARDLINK-' + 'h'.repeat(2048))
+  const newBytes = crypto.randomBytes(80 * 1024)
+  const srv = await startServer(rangePublisher(() => newBytes))
+  const root = await tempRoot()
+  const final = path.join(root, 'downloads', 'removable.bin')
+  await fsp.mkdir(path.dirname(final), { recursive: true })
+  await fsp.writeFile(final, oldBytes)
+  const manager = makeManager(root)
+  let restore = null
+  try {
+    restore = await patchPromiseMethod('link', (orig) => async function (from, to) {
+      if (String(to) === final) throw Object.assign(new Error('hard links unsupported on this volume'), { code: 'ENOTSUP' })
+      return orig.call(fsp, from, to)
+    })
+    const task = manager.submit(srv.url + '/removable.bin', { name: 'removable.bin', conflict: 'overwrite' })
+    const done = (await manager.wait(task.id, 6000)).tasks[0]
+    assert.equal(done.status, 'completed', JSON.stringify(done))
+    assert.deepEqual(await fsp.readFile(final), newBytes)
+    assert.deepEqual((await fsp.readdir(path.dirname(final))).filter((n) => n.includes('.steward')), [])
+  } finally { restore?.(); manager.dispose(); await srv.close() }
 })
 
 test('REL-03 overwrite: failure while moving the old final to backup touches nothing; success replaces and removes backup', async () => {
@@ -457,7 +486,7 @@ test('REL-03 pause during in-flight publish rolls the final back to the old file
   const gate = deferred(); const publishStarted = deferred(); let armed = true
   let restore = null
   try {
-    restore = await patchPromiseMethod('rename', (orig) => async function (from, to) {
+    restore = await patchPromiseMethod('link', (orig) => async function (from, to) {
       if (armed && String(from) === part && String(to) === final) {
         armed = false; publishStarted.resolve(); await gate.promise
       }
@@ -495,7 +524,7 @@ test('REL-03 cancel during in-flight publish restores old final, deletes only th
   const gate = deferred(); const publishStarted = deferred(); let armed = true
   let restore = null
   try {
-    restore = await patchPromiseMethod('rename', (orig) => async function (from, to) {
+    restore = await patchPromiseMethod('link', (orig) => async function (from, to) {
       if (armed && String(from) === part && String(to) === final) {
         armed = false; publishStarted.resolve(); await gate.promise
       }
@@ -999,3 +1028,120 @@ test('SEC-04 replacing the final with a symlink while downloading is caught befo
     assert.ok(fs.existsSync(final + '.steward.part'))
   } finally { manager.dispose(); await srv.close() }
 })
+
+// v0.4.1 review regression: a file that appears at the reserved final path
+// after the download began is user data. Only explicit overwrite may replace it.
+function gatedPublisher(payload, firstChunk, firstSent, gate) {
+  return (req, res) => {
+    res.writeHead(200, { 'content-length': payload.length, 'accept-ranges': 'bytes', etag: '"gate-v1"' })
+    res.write(payload.subarray(0, firstChunk))
+    firstSent.resolve()
+    gate.promise.then(() => { if (!res.destroyed) res.end(payload.subarray(firstChunk)) })
+    res.on('close', () => {})
+  }
+}
+
+for (const conflict of ['keepBoth', 'skip']) {
+  test(`CONFLICT-01 ${conflict} never replaces a user file that appears at the reserved path while downloading`, async () => {
+    const root = await tempRoot()
+    const payload = crypto.randomBytes(96 * 1024)
+    const firstSent = deferred()
+    const gate = deferred()
+    const srv = await startServer(gatedPublisher(payload, 8 * 1024, firstSent, gate))
+    const manager = makeManager(root)
+    try {
+      const target = path.join(root, 'downloads', `appeared-${conflict}.bin`)
+      const task = manager.submit(srv.url + `/appeared-${conflict}.bin`, { name: path.basename(target), conflict })
+      await firstSent.promise
+      await waitFor(() => task.received >= 8 * 1024, 4000, 'first chunk written')
+      const userBytes = Buffer.from('USER-CREATED-WHILE-DOWNLOADING-' + conflict)
+      await fsp.writeFile(target, userBytes)
+      gate.resolve()
+      const result = await manager.wait(task.id, 5000)
+      assert.equal(result.timedOut, false)
+      const failed = result.tasks[0]
+      assert.equal(failed.status, 'failed', JSON.stringify(failed))
+      assert.equal(failed.errorCode, 'STEWARD_CONFLICT_APPEARED')
+      assert.equal(failed.retryable, false)
+      assert.deepEqual(await fsp.readFile(target), userBytes, 'user file is byte-for-byte untouched')
+      assert.deepEqual(await fsp.readFile(target + '.steward.part'), payload, 'completed part remains resumable/recoverable')
+      const backups = (await fsp.readdir(path.dirname(target))).filter((name) => name.includes('.steward.bak-'))
+      assert.deepEqual(backups, [], 'the user file was never renamed into a disposable backup')
+    } finally { await manager.dispose(); gate.resolve(); await srv.close() }
+  })
+}
+
+test('CONFLICT-02 overwrite keeps explicit backup-and-replace behaviour for a file that appeared mid-download', async () => {
+  const root = await tempRoot()
+  const payload = crypto.randomBytes(96 * 1024)
+  const firstSent = deferred()
+  const gate = deferred()
+  const srv = await startServer(gatedPublisher(payload, 8 * 1024, firstSent, gate))
+  const manager = makeManager(root)
+  try {
+    const target = path.join(root, 'downloads', 'appeared-overwrite.bin')
+    const task = manager.submit(srv.url + '/appeared-overwrite.bin', { name: path.basename(target), conflict: 'overwrite' })
+    await firstSent.promise
+    await waitFor(() => task.received >= 8 * 1024, 4000, 'first chunk written')
+    const userBytes = Buffer.from('EXPLICIT-OVERWRITE-TARGET')
+    await fsp.writeFile(target, userBytes)
+    gate.resolve()
+    const result = await manager.wait(task.id, 5000)
+    assert.equal(result.timedOut, false)
+    const done = result.tasks[0]
+    assert.equal(done.status, 'completed', JSON.stringify(done))
+    assert.deepEqual(await fsp.readFile(target), payload)
+    const backups = (await fsp.readdir(path.dirname(target))).filter((name) => name.includes('.steward.bak-'))
+    assert.deepEqual(backups, [], 'overwrite still removes its own backup after successful publish')
+  } finally { await manager.dispose(); gate.resolve(); await srv.close() }
+})
+
+for (const scenario of [
+  { conflict: 'keepBoth', hadOriginal: false },
+  { conflict: 'skip', hadOriginal: false },
+  { conflict: 'overwrite', hadOriginal: false },
+  { conflict: 'overwrite', hadOriginal: true },
+]) {
+  test(`REL-03 link race: ${scenario.conflict} with ${scenario.hadOriginal ? 'an original file' : 'no target'} never clobbers a file created after lstat`, async () => {
+    const root = await tempRoot()
+    const payload = crypto.randomBytes(96 * 1024)
+    const srv = await startServer((req, res) => { res.writeHead(200, { 'content-length': payload.length, etag: '"race-v1"' }); res.end(payload) })
+    const manager = makeManager(root)
+    const final = path.join(root, 'downloads', 'link-race.bin')
+    const part = final + '.steward.part'
+    const original = Buffer.from('ORIGINAL-FILE-BEFORE-DOWNLOAD')
+    const thirdParty = Buffer.from('THIRD-PARTY-FILE-CREATED-BETWEEN-LSTAT-AND-LINK')
+    if (scenario.hadOriginal) await fsp.writeFile(final, original)
+    let injected = false
+    const restoreLink = await patchPromiseMethod('link', (orig) => async function (from, to) {
+      if (!injected && path.resolve(String(to)) === path.resolve(final) && String(from).endsWith('.steward.part')) {
+        injected = true
+        // Model another process winning the no-replace race in the gap between
+        // the finalizer's lstat and its publication syscall.
+        await fsp.writeFile(final, thirdParty, { flag: 'wx' })
+      }
+      return orig.call(fsp, from, to)
+    })
+    try {
+      const task = manager.submit(srv.url + '/link-race.bin', { name: 'link-race.bin', conflict: scenario.conflict })
+      const result = await manager.wait(task.id, 5000)
+      assert.equal(result.timedOut, false)
+      assert.equal(injected, true, 'publication reached the injected race window')
+      const failed = result.tasks[0]
+      assert.equal(failed.status, 'failed', JSON.stringify(failed))
+      assert.equal(failed.errorCode, 'STEWARD_CONFLICT_APPEARED')
+      assert.equal(failed.retryable, false)
+      assert.deepEqual(await fsp.readFile(final), thirdParty, 'the newly appeared file is byte-for-byte untouched')
+      assert.deepEqual(await fsp.readFile(part), payload, 'the verified download remains at the part path for explicit recovery')
+      const backups = (await fsp.readdir(path.dirname(final))).filter((name) => name.includes('.steward.bak-'))
+      if (scenario.hadOriginal) {
+        assert.equal(backups.length, 1, 'explicit-overwrite original is kept in a backup rather than deleted')
+        const backupPath = path.join(path.dirname(final), backups[0])
+        assert.deepEqual(await fsp.readFile(backupPath), original)
+        assert.ok((failed.errorAction || '').includes(backupPath) || (failed.error || '').includes(backupPath), 'the failure tells the user where the original backup is')
+      } else {
+        assert.deepEqual(backups, [], 'no backup was manufactured for a file that was never owned by this task')
+      }
+    } finally { await restoreLink(); await manager.dispose(); await srv.close() }
+  })
+}

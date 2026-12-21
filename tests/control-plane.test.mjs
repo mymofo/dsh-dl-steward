@@ -160,7 +160,7 @@ test('host intelligence: 429 shrinks the budget and cooldown/intelligence surviv
     assert.ok(profile.rateLimited429 === 3)
     assert.ok(first._hostCooldownRemaining('rate.example') > 0)
     await first.flushHostProfiles()
-  } finally { first.dispose() }
+  } finally { await first.dispose() }
   const second = await makeManager(root, { sourceCooldownMs: 60000 })
   try {
     const restored = second.getHostProfile('rate.example')
@@ -170,7 +170,7 @@ test('host intelligence: 429 shrinks the budget and cooldown/intelligence surviv
     const before = restored.adaptiveLimit
     for (let i = 0; i < 24; i++) second._recordHostOutcome('rate.example', true)
     assert.ok(second.getHostProfile('rate.example').adaptiveLimit > before)
-  } finally { second.dispose() }
+  } finally { await second.dispose() }
 })
 
 test('hot reload: dispose hands an active task to disk and the next manager resumes it automatically', async () => {
@@ -213,8 +213,7 @@ test('hot reload: dispose hands an active task to disk and the next manager resu
     const raw = first.tasks.get(id)
     for (let i = 0; i < 400 && raw.received < 96 * 1024; i++) await new Promise((resolve) => setTimeout(resolve, 5))
     assert.ok(raw.received >= 96 * 1024 && raw.received < payload.length, 'received=' + raw.received)
-    first.dispose()
-    await new Promise((resolve) => setTimeout(resolve, 80))
+    await first.dispose()
     const saved = JSON.parse(await fsp.readFile(path.join(root, 'state', 'tasks.json'), 'utf8'))
     const entry = saved.tasks.find((item) => item.id === id)
     assert.equal(entry.status, 'paused')
@@ -228,8 +227,8 @@ test('hot reload: dispose hands an active task to disk and the next manager resu
     assert.equal(sha256(await fsp.readFile(final.filePath)), sha256(payload))
     assert.ok(final.attempts >= 2, 'reload should start a new attempt: ' + final.attempts)
   } finally {
-    if (second) second.dispose()
-    else { try { first.dispose() } catch { /* already disposed */ } }
+    if (second) await second.dispose()
+    else { try { await first.dispose() } catch { /* already disposed */ } }
     await close(server)
   }
 })

@@ -612,13 +612,16 @@ test('F-06 online chip is driven by real settings request state', async () => {
   assert.match(css, /\.steward-fd-chip\[data-status=("offline"|offline|"error"|error)\]/, 'offline chip has dedicated styling')
   root2.unmount()
 
-  // 500 with ok:false is also an outage
+  // An answered 500 proves the local service is reachable. It is a settings
+  // error, not an outage, and its reason must stay visible.
   const env3 = createEnv()
   env3.fetchImpl = (url) => { if (url === '/dl-steward/settings') return Promise.resolve(jsonResponse({ ok: false, error: '磁盘不可读' }, 500)); throw new Error('unexpected ' + url) }
   const root3 = env3.mount(env3.t.SettingsPage)
   await SETTINGS_FLUSH(env3)
   const chip3 = find(env3.roots, (h) => classHas(h, 'steward-fd-chip'))
-  assert.match(textOf(chip3), /不可用/)
+  assert.equal(chip3.getAttribute('data-status'), 'online')
+  assert.doesNotMatch(textOf(chip3), /不可用/)
+  assert.ok(find(env3.roots, (h) => h.getAttribute('role') === 'alert' && /磁盘不可读/.test(textOf(h))), 'settings load error remains visible')
   root3.unmount()
 
   // recovery: a successful save flips back to online
@@ -1135,4 +1138,108 @@ test('F-08 expanding more focuses an enabled button or falls back to the panel, 
   assert.equal(panel.getAttribute('tabindex'), '-1')
   root3.unmount()
   Date.now = env3._realNow
+})
+
+// v0.4.1 review regression: an HTTP error proves the local service answered.
+// It must not light up the “本地服务不可用” outage state (only transport failures may).
+test('SETTINGS-HTTP-01 invalid URL 400 keeps the local-service chip online and shows the validation reason', async () => {
+  const env = createEnv()
+  const root = mountSettingsWith(env, (url, method) => {
+    if (url === '/dl-steward/settings' && method === 'GET') return Promise.resolve(jsonResponse(settingsBody()))
+    if (url === '/dl-steward/tasks' && method === 'POST') return Promise.resolve(jsonResponse({ ok: false, error: '只支持 HTTP/HTTPS 下载链接', code: 'STEWARD_INVALID_ARGUMENT' }, 400))
+    throw new Error('unexpected ' + method + ' ' + url)
+  })
+  await SETTINGS_FLUSH(env)
+  const chip = () => find(env.roots, (h) => classHas(h, 'steward-fd-chip'))
+  assert.equal(chip().getAttribute('data-status'), 'online')
+  const textarea = find(env.roots, (h) => classHas(h, 'steward-fd-textarea'))
+  assert.ok(textarea, 'manual URL textarea rendered')
+  change(env, textarea, 'ftp://example.invalid/not-allowed.bin')
+  click(env, buttonByText(env.roots, '开始下载'))
+  await SETTINGS_FLUSH(env)
+  assert.equal(env.fetches.filter((f) => f.url === '/dl-steward/tasks' && f.method === 'POST').length, 1, 'the form sent the validation request')
+  assert.equal(chip().getAttribute('data-status'), 'online', 'HTTP 400 must not be rendered as a local outage')
+  assert.doesNotMatch(textOf(chip()), /不可用/)
+  const alert = find(env.roots, (h) => h.getAttribute('role') === 'alert' && /只支持 HTTP\/HTTPS/.test(textOf(h)))
+  assert.ok(alert, 'server validation reason stays visible in the form')
+  root.unmount()
+  Date.now = env._realNow
+})
+
+test('SETTINGS-HTTP-02 update-check HTTP failure still reports the error but keeps the service chip online', async () => {
+  const env = createEnv()
+  const root = mountSettingsWith(env, (url, method) => {
+    if (url === '/dl-steward/settings' && method === 'GET') return Promise.resolve(jsonResponse(settingsBody()))
+    if (url === '/dl-steward/update-check' && method === 'GET') return Promise.resolve(jsonResponse({ ok: false, error: '更新服务暂时不可用' }, 502))
+    throw new Error('unexpected ' + method + ' ' + url)
+  })
+  await SETTINGS_FLUSH(env)
+  const chip = () => find(env.roots, (h) => classHas(h, 'steward-fd-chip'))
+  click(env, buttonByText(env.roots, '检测更新'))
+  await SETTINGS_FLUSH(env)
+  assert.equal(chip().getAttribute('data-status'), 'online', 'an answered update-check request proves the local service is reachable')
+  assert.doesNotMatch(textOf(chip()), /不可用/)
+  const alert = find(env.roots, (h) => h.getAttribute('role') === 'alert' && /更新服务暂时不可用/.test(textOf(h)))
+  assert.ok(alert, 'update-check failure reason remains visible')
+  root.unmount()
+  Date.now = env._realNow
+})
+
+test('SETTINGS-HTTP-03 real transport failures in submit and update-check still mark the local service offline', async () => {
+  for (const action of ['submit', 'update-check']) {
+    const env = createEnv()
+    const root = mountSettingsWith(env, (url, method) => {
+      if (url === '/dl-steward/settings' && method === 'GET') return Promise.resolve(jsonResponse(settingsBody()))
+      if (url === '/dl-steward/tasks' && method === 'POST') return Promise.reject(new TypeError('Failed to fetch'))
+      if (url === '/dl-steward/update-check' && method === 'GET') return Promise.reject(new TypeError('Failed to fetch'))
+      throw new Error('unexpected ' + method + ' ' + url)
+    })
+    await SETTINGS_FLUSH(env)
+    const chip = () => find(env.roots, (h) => classHas(h, 'steward-fd-chip'))
+    if (action === 'submit') {
+      change(env, find(env.roots, (h) => classHas(h, 'steward-fd-textarea')), 'https://example.invalid/file.bin')
+      click(env, buttonByText(env.roots, '开始下载'))
+    } else {
+      click(env, buttonByText(env.roots, '检测更新'))
+    }
+    await SETTINGS_FLUSH(env)
+    assert.equal(chip().getAttribute('data-status'), 'offline', action + ': rejected fetch must mark offline')
+    assert.match(textOf(chip()), /不可用/)
+    root.unmount()
+    Date.now = env._realNow
+  }
+})
+
+test('SETTINGS-HTTP-04 settings load and save HTTP failures keep the local-service chip online and show the reason', async () => {
+  const loadEnv = createEnv()
+  const loadRoot = mountSettingsWith(loadEnv, (url, method) => {
+    if (url === '/dl-steward/settings' && method === 'GET') return Promise.resolve(jsonResponse({ ok: false, error: '磁盘不可读' }, 500))
+    throw new Error('unexpected ' + method + ' ' + url)
+  })
+  await SETTINGS_FLUSH(loadEnv)
+  const loadChip = () => find(loadEnv.roots, (h) => classHas(h, 'steward-fd-chip'))
+  assert.equal(loadChip().getAttribute('data-status'), 'online', 'a load HTTP failure proves the local service answered')
+  assert.doesNotMatch(textOf(loadChip()), /不可用/)
+  assert.ok(find(loadEnv.roots, (h) => h.getAttribute('role') === 'alert' && /磁盘不可读/.test(textOf(h))), 'load failure reason remains visible')
+  loadRoot.unmount()
+  Date.now = loadEnv._realNow
+
+  const saveEnv = createEnv()
+  const saveRoot = mountSettingsWith(saveEnv, (url, method) => {
+    if (url === '/dl-steward/settings' && method === 'GET') return Promise.resolve(jsonResponse(settingsBody()))
+    if (url === '/dl-steward/settings' && method === 'POST') return Promise.resolve(jsonResponse({ ok: false, error: '配置保存失败：只读文件系统' }, 500))
+    throw new Error('unexpected ' + method + ' ' + url)
+  })
+  await SETTINGS_FLUSH(saveEnv)
+  const chip = () => find(saveEnv.roots, (h) => classHas(h, 'steward-fd-chip'))
+  assert.equal(chip().getAttribute('data-status'), 'online')
+  change(saveEnv, find(saveEnv.roots, (h) => h.getAttribute('id') === 'steward-setting-maxConcurrent'), '5')
+  click(saveEnv, buttonByText(saveEnv.roots, '保存设置'))
+  await SETTINGS_FLUSH(saveEnv)
+  assert.equal(saveEnv.fetches.filter((f) => f.url === '/dl-steward/settings' && f.method === 'POST').length, 1, 'the form sent the save request')
+  assert.equal(chip().getAttribute('data-status'), 'online', 'a save HTTP failure must not be rendered as a local outage')
+  assert.doesNotMatch(textOf(chip()), /不可用/)
+  assert.ok(find(saveEnv.roots, (h) => h.getAttribute('role') === 'alert' && /配置保存失败/.test(textOf(h))), 'save failure reason remains visible')
+  saveRoot.unmount()
+  Date.now = saveEnv._realNow
 })

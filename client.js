@@ -174,6 +174,7 @@ window.__ModuleLoader__.load({
     // Distinguishes "could not reach the local steward service" from an
     // HTTP-level rejection: only the former makes the header status offline.
     function isTransportError(error) {
+      if (error && typeof error === 'object' && Number.isFinite(error.httpStatus)) return false
       var text = error && typeof error === 'object' && error.message ? String(error.message) : String(error == null ? '' : error)
       var name = error && typeof error === 'object' && error.name ? String(error.name) : ''
       return name === 'AbortError' || name === 'TimeoutError' || /Failed to fetch|NetworkError|Load failed|fetch failed|aborted|timed out|timeout/i.test(text)
@@ -185,6 +186,7 @@ window.__ModuleLoader__.load({
       if (body.errorCode) error.code = String(body.errorCode)
       if (body.errorAction) error.action = String(body.errorAction)
       error.retryable = body.retryable === true
+      error.httpStatus = result && result.res ? result.res.status : undefined
       return error
     }
 
@@ -2250,7 +2252,9 @@ window.__ModuleLoader__.load({
           return true
         }).catch(function (err) {
           if (!current()) return
-          setServiceStatus('offline')
+          // An HTTP error still came from the running plugin. Only a transport
+          // failure means the service itself is unreachable.
+          setServiceStatus(isTransportError(err) ? 'offline' : 'online')
           setError(describeError(err))
         }).then(function () { if (current()) setLoading(false) })
       }
@@ -2373,7 +2377,9 @@ window.__ModuleLoader__.load({
           return true
         }).catch(function (err) {
           if (!mountedRef.current || attemptRef.current !== saveAttempt) return
-          if (isTransportError(err)) setServiceStatus('offline')
+          // A rejected setting (4xx/5xx) proves the plugin answered, so do not
+          // leave the connection indicator stuck offline after such a reply.
+          setServiceStatus(isTransportError(err) ? 'offline' : 'online')
           var message = describeError(err)
           var field = fieldForSettingsError(message)
           if (field) { showFieldErrors(Object.assign({}, fieldErrors, { [field]: message })) } else setError(message)
@@ -2405,7 +2411,8 @@ window.__ModuleLoader__.load({
           return true
         }).catch(function (err) {
           if (!mountedRef.current) return
-          setServiceStatus('offline')
+          if (isTransportError(err)) setServiceStatus('offline')
+          else setServiceStatus('online')
           setUpdateInfo({ status: 'error', error: describeError(err) })
         }).then(function () { if (mountedRef.current) setCheckingUpdate(false) })
       }
@@ -2516,7 +2523,8 @@ window.__ModuleLoader__.load({
           return true
         }).catch(function (err) {
           if (!mountedRef.current) return
-          setServiceStatus('offline')
+          if (isTransportError(err)) setServiceStatus('offline')
+          else setServiceStatus('online')
           setLinkError(describeError(err))
         }).then(function () { if (mountedRef.current) setSubmitting(false) })
       }

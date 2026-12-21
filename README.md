@@ -8,7 +8,7 @@
 
 **给 DeepSeek Harness Agent 的 HTTP(S) 下载控制面。** 把链接交给 `steward_download`，由下载管家统一处理多连接传输、续传、镜像选线、完整性校验与任务管理，进度就在对话旁。
 
-适用：DSH `0.3.x` · Node.js ≥ 20 · 当前版本 `0.4.0` · MIT
+适用：DSH `0.3.x` · Node.js ≥ 20 · 当前版本 `0.4.1` · MIT
 
 ## 界面
 
@@ -34,7 +34,7 @@
 从 npm 安装（插件市场 / DSH 插件管理器中搜索 `dsh-dl-steward` 亦可）：
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.4.0
+dsh plugin --profile desktop add dsh-dl-steward@0.4.1
 ```
 
 首次安装或升级后若未出现入口，重启一次 DSH。开发时可在源码目录执行 `dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward` 本地挂载。
