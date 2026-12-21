@@ -2,15 +2,15 @@
 
 面向维护者。`dsh-dl-steward` 有三个对外交付面：GitHub 源码、npm 包、DSH 插件市场条目。每次发布要保证三处的版本、能力说明与 `CHANGELOG.md` 一致。
 
-## 0.4.1 发布快照（2026-12-21）
+## 0.4.3 发布快照（2026-12-22）
 
 | 位置 | 版本 / 状态 |
 | --- | --- |
-| 源码 | `0.4.1`，定点修复本机 Node/Python 请求误拦、热重载异步收尾、下载文件发布竞态与无硬链接卷回退、默认目录联接点越界和设置页 HTTP 状态误报 |
-| GitHub `main` | 发布提交 `035e7f3`，默认分支 `main`；标签与 Release 均为 `v0.4.1` |
-| npm | `dsh-dl-steward@0.4.1`，registry `https://registry.npmjs.org/`，`access: public`，npm `latest` |
-| GitHub Release | `v0.4.1` 已设为 Latest，正文取自本仓库 `CHANGELOG.md` 的 `0.4.1` 节；市场条目更新日志与 Release 正文同源 |
-| 插件市场 | [收录申请 #24085](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/24085) 尚未收录（截至 2026-12-20 上游无条目）；0.4.1 未重复提交申请，不把申请当作已收录 |
+| 源码 | `0.4.3`，本机请求中性提示与未证明目标不执行、运行时目标守卫收敛到 DSH PTC `run_code` 与 preload、重定向逐跳校验及跨源剥离敏感头、新增只读 `steward_local_http` |
+| GitHub `main` | 发布提交 `d4695e1f3caf41074895ef77f5b4f434e0babbf8`，默认分支 `main`；标签与 Release 均为 `v0.4.3` |
+| npm | `dsh-dl-steward@0.4.3`，registry `https://registry.npmjs.org/`，`access: public`，npm `latest`；43 个文件，SHA-512 integrity `sha512-ncHJBjgptK7EAZM2BQNq+YvesP9+cfiwauJa2c+LnDKnuOuczCubBM9zWsnDrjgyXPMY95z9cmgiUs2taHRSrw==` |
+| GitHub Release | [`v0.4.3`](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.4.3) 已发布并设为 Latest，正文取自本仓库 `CHANGELOG.md` 的 `0.4.3` 节 |
+| 插件市场 | [收录申请 #24085](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/24085) 仍为 `open`、未合并，因此尚未上架；0.4.3 未重复提交申请，也不把申请当作已收录。上架后需把市场卡片简介与更新日志同步到 0.4.3 |
 
 凭据只保存在本机：GitHub PAT 在 `~/.dsh/github-desk.json`，npm 登录信息在用户 `.npmrc`。不要把 token、cookie 或认证头写入仓库、命令行历史、tarball 或发布说明。
 
@@ -18,8 +18,8 @@
 
 1. `package.json` 的 `name/version/private/publishConfig` 正确，`files` 只包含运行文件、图标与文档；测试、基准结果、`.local`、`design` 草稿、`RELEASING.md` 不进 npm 包。
 2. 更新 `CHANGELOG.md` 对应版本节；中英文 README 的版本、安装命令和功能说明保持一致。
-3. 跑全量 Node 回归：0.4.1 为 **283 项：282 通过、1 项环境性跳过、0 失败**。
-4. `node --check index.js`、`node --check client.js`、`git diff --check` 通过；`npm pack --dry-run --json` 文件清单包含新增回归测试之外的同一组 42 个发布文件。
+3. 跑全量 Node 回归：0.4.3 为 **297 项：295 通过、2 项环境性跳过、0 失败**。
+4. `node --check index.js`、`node --check client.js`、`git diff --check` 通过；`npm pack --dry-run --json` 文件清单包含运行文件、图标与文档共 43 个发布文件，不包含测试或本清单。
 5. 确认仓库目录没有忽略文件（尤其是 `design/`）：GitHub 工作台按目录上传，跳过列表只有 `.git`、`node_modules`、`.next`、`dist`、`build`、`.cache`。临时移走被忽略的草稿，推送后再恢复。
 
 ## 发布流程（0.3.6 起采用，0.4.0 沿用）
@@ -28,11 +28,11 @@
    - **注意上传语义**：工作台以远端最新 tree 为 `base_tree` 新增或覆盖同名文件，**不删除**本地已删除但远端仍存在的文件。0.3.6 从工作树删去 `.local` 两个旧开发备份后，工作台提交仍继承了它们；随后用 GitHub Git Data API 创建显式删除这两个路径的提交并快进 `main`，再 `git fetch origin main` 核对最终 tree 与本地发布提交一致。以后发布前先列出 `git status --ignored`；有历史误传文件时，用 GitHub API 显式删除，不要只在本地删除后就宣称 GitHub 已同步。
 2. **npm**：从同一最终工作树 `npm.cmd pack --pack-destination <仓库外备件目录>`，记录本地 SHA-256/SHA-512；在用户已授权发布该版本的前提下 `npm.cmd publish <tarball> --access public`。
 3. **发布后核对**：
-   - `npm.cmd view dsh-dl-steward dist-tags version` 的 `latest` 与 `0.4.0` 一致；`npm.cmd view dsh-dl-steward@0.4.0 dist.integrity dist.shasum` 与本地 tarball 计算值一致。
+   - npm registry 的 `dist-tags.latest` 与发布版本一致；对应版本的 `dist.integrity`、`dist.shasum` 与本地 tarball 计算值一致。公共镜像或本机 npm 缓存可能短暂滞后，以 registry 版本元数据为准。
    - 在隔离目录解包 npm tarball，核对 `package.json.version === '0.4.0'` 和包内 `CHANGELOG.md` 与仓库同版；不执行包脚本。
-   - 确认 GitHub `main` 最新提交的 tree 与本地发布内容一致；如创建 GitHub Release / tag，正文使用同一份 `CHANGELOG.md` 的 `0.4.0` 节，不另写一套更新日志。
-   - 从线上安装 npm `0.4.0`，重载并验证实际运行版本、任务中心与设置页；有条件时走一次设置页的检测更新→安装新版本，并核对下载管家由「DSH 插件管理器」发起的 tarball 任务。
-4. **插件市场**：不要重复提交收录 PR。若条目已上架，把市场卡片简介与更新日志同步到 `0.4.0`；若仍为 404，如实说明尚未上架。
+   - 确认 GitHub `main` 最新提交的 tree 与本地发布内容一致；GitHub Release / tag 的正文使用同一份 `CHANGELOG.md` 对应版本节，不另写一套更新日志，并确认 Release 为 Latest。
+   - 从线上安装 npm 对应版本，重载并验证实际运行版本、任务中心与设置页；有条件时走一次设置页的检测更新→安装新版本，并核对下载管家由「DSH 插件管理器」发起的 tarball 任务。
+4. **插件市场**：不要重复提交收录 PR。若条目已上架，把市场卡片简介与更新日志同步到对应版本；若收录申请仍为 `open` 或条目仍不存在，如实说明尚未上架。
 
 ## 失败处理
 
