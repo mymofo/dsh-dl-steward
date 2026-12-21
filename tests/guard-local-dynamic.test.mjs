@@ -35,7 +35,7 @@ test('guard: localhost template targets may start with a proven loopback constan
   }
 })
 
-test('guard: template interpolation still cannot change a loopback origin before a path delimiter', () => {
+test('guard: computed Node targets stay unexecuted on a plain shell that does not prove a runtime guard', () => {
   const commands = [
     "node -e \"const base='http://127.0.0.1:8899'; fetch(`${base}:80@example.org/`)\"",
     "node -e \"const base='http://127.0.0.1:8899'; fetch(`${base}.example.org/`)\"",
@@ -46,11 +46,17 @@ test('guard: template interpolation still cannot change a loopback origin before
     const result = analyzeCommand(command)
     assert.equal(result.blocked, true, command + ' -> ' + JSON.stringify(result))
     assert.equal(result.kind, 'network-target-unverified', command)
+    assert.equal(result.runtimeGuardRequired, true, command)
     assert.equal(result.localOnly, undefined, command)
+    const denial = guardToolCall(pwsh(command))
+    assert.ok(denial, command)
+    assert.equal(denial.info.code, 'STEWARD_NETWORK_TARGET_UNVERIFIED', command)
+    assert.match(denial.reason, /无法确认.*本次未执行/, command)
+    assert.doesNotMatch(denial.reason, /拦截|下载命令|下载管家|交给下载/, command)
   }
 })
 
-test('guard: local script network targets may use local prefixes, constants, templates and joins', () => {
+test('guard: verified loopback Node stays allowed; Python clients are handed to the redirect-safe tool', () => {
   const commands = [
     `node -e "const id='job-1'; fetch('http://127.0.0.1:8899/api/jobs/' + id).then(r=>r.text())"`,
     `node -e "const base='http://127.0.0.1:8899'; const id='job-1'; const url=base+'/api/jobs/'+id; fetch(url).then(r=>r.text())"`,
@@ -69,14 +75,20 @@ test('guard: local script network targets may use local prefixes, constants, tem
   ]
   for (const command of commands) {
     const result = analyzeCommand(command)
-    assert.equal(result.blocked, false, command + ' -> ' + JSON.stringify(result))
-    assert.equal(result.localOnly, true, command)
-    assert.equal(guardToolCall(pwsh(command)), undefined, command)
+    if (command.startsWith('node ')) {
+      assert.equal(result.blocked, false, command + ' -> ' + JSON.stringify(result))
+      assert.equal(result.localOnly, true, command)
+      assert.equal(guardToolCall(pwsh(command)), undefined, command)
+    } else {
+      assert.equal(result.blocked, true, command + ' -> ' + JSON.stringify(result))
+      assert.equal(result.kind, 'local-http-tool-required', command)
+      assert.equal(guardToolCall(pwsh(command)).info.code, 'STEWARD_LOCAL_HTTP_TOOL_REQUIRED', command)
+    }
   }
 })
 
-test('guard: local literal cannot disguise a second dynamic or remote script target', () => {
-  for (const command of [
+test('guard: local literal cannot make a disguised Node or Python target look local-only', () => {
+  const nodeCases = [
     `node -e "fetch('http://127.0.0.1:8899/api/status'); fetch('ht'+'tps://example.org/payload.bin')"`,
     `node -e "const u=process.env.REMOTE_URL; fetch('http://127.0.0.1:8899/'); fetch(u)"`,
     `node -e "const base='http://127.0.0.1:8899'; let target=base; target=process.env.X; fetch(target)"`,
@@ -91,6 +103,13 @@ test('guard: local literal cannot disguise a second dynamic or remote script tar
     `node -e "fetch('http://127.0.0.1:8899/'); fetch(String.fromCharCode(115,101,99,114,101,116))"`,
     `node -e "fetch('http://127.0.0.1:8899/'); fetch('h\\u0074tps://example.org/x')"`,
     `node -e "const u=require('fs').readFileSync('u.txt','utf8').trim(); fetch('http://127.0.0.1:8899/'); fetch(u)"`,
+  ]
+  for (const command of nodeCases) {
+    const result = analyzeCommand(command)
+    assert.notEqual(result.localOnly, true, command + ' -> ' + JSON.stringify(result))
+    assert.ok(result.blocked === true || result.runtimeGuardRequired === true, command + ' -> ' + JSON.stringify(result))
+  }
+  for (const command of [
     `python -c "import requests; requests.get(base + '/api')"`,
     `python -c "import os, requests; requests.get(os.environ['REMOTE_TARGET'])"`,
     `python -c "import requests; requests.get('http://127.0.0.1:8899/'); requests.get('http://127.0.0.1:8899/'.replace('127.0.0.1:8899','example.org'))"`,
@@ -114,8 +133,8 @@ test('guard: an upload response turned into a file is still a download', () => {
   assert.equal(analyzeCommand(`node -e "fetch('https://upload.example.org/api',{method:'POST',body:'hello'}).then(r=>console.log(r.status))"`).blocked, false)
 })
 
-test('guard: unverified local script targets get an honest actionable warning, not a download handoff', () => {
-  const command = `node -e "const u=process.env.REMOTE_URL; fetch('http://127.0.0.1:8899/'); fetch(u)"`
+test('guard: unverified Python targets get an honest actionable warning, not a download handoff', () => {
+  const command = `python -c "import requests; requests.get(base + '/api')"`
   const result = analyzeCommand(command)
   assert.equal(result.kind, 'network-target-unverified')
   assert.equal(result.url, '')
@@ -125,6 +144,8 @@ test('guard: unverified local script targets get an honest actionable warning, n
   assert.match(denial.reason, /无法确认.*(?:本机|目标)/)
   assert.doesNotMatch(denial.reason, /仅访问本机 API.*不会被拦截/)
   assert.doesNotMatch(denial.reason, /原样传给下载管家/)
+  assert.match(denial.reason, /本次未执行/)
+  assert.doesNotMatch(denial.reason, /拦截|下载命令|下载管家|交给下载/)
   const detailed = guardToolCallDetailed(pwsh(command))
   assert.equal(detailed.kind, 'network-target-unverified')
   assert.equal(detailed.code, 'STEWARD_NETWORK_TARGET_UNVERIFIED')
@@ -136,6 +157,18 @@ test('guard: a proven local call cannot cover an unaccounted second network exit
   for (const command of [
     `node -e "${local}globalThis['fetch'](['https:','/','/example.org/x'].join(''))"`,
     `node -e "${local}const {get}=require('node:https'); get(['https:','/','/example.org/x'].join(''))"`,
+  ]) {
+    const result = analyzeCommand(command)
+    assert.equal(result.blocked, true, command + ' -> ' + JSON.stringify(result))
+    assert.equal(result.kind, 'network-target-unverified', command)
+    assert.equal(result.runtimeGuardRequired, true, command)
+    assert.equal(result.localOnly, undefined, command)
+    const denial = guardToolCall(pwsh(command))
+    assert.ok(denial, command)
+    assert.equal(denial.info.code, 'STEWARD_NETWORK_TARGET_UNVERIFIED', command)
+    assert.doesNotMatch(denial.reason, /下载命令|下载管家|交给下载/, command)
+  }
+  for (const command of [
     `node -e "${local}const {request}=require('node:http'); request('http://127.0.0.1:8899/ok'); request('https://example.org/x')"`,
     `node -e "${local}const https=require('node:https'); const h=https.get; h('https://example.org/x')"`,
     `node -e "${local}const f=globalThis.fetch; f('https://example.org/x')"`,
@@ -155,15 +188,16 @@ test('guard: a proven local call cannot cover an unaccounted second network exit
   }
 })
 
-test('guard: explicit local-only aliases remain allowed when every use is proven loopback', () => {
+test('guard: explicit local-only Node aliases remain allowed; Python requires the native client tool', () => {
   for (const command of [
     `node -e "fetch('http://127.0.0.1:8899/a'); fetch('http://127.0.0.1:8899/b/' + id)"`,
     `node -e "const f=fetch; f('http://127.0.0.1:8899/a'); f('http://127.0.0.1:8899/b/' + id)"`,
     `node -e "const http=require('node:http'); http.get('http://127.0.0.1:8899/a'); http.get('http://127.0.0.1:8899/b/' + id)"`,
-    `python -c "import requests; requests.get('http://127.0.0.1:8899/a'); requests.get('http://127.0.0.1:8899/b/' + id)"`,
   ]) {
     const result = analyzeCommand(command)
     assert.equal(result.blocked, false, command + ' -> ' + JSON.stringify(result))
     assert.equal(result.localOnly, true, command)
   }
+  const python = `python -c "import requests; requests.get('http://127.0.0.1:8899/a'); requests.get('http://127.0.0.1:8899/b/' + id)"`
+  assert.equal(analyzeCommand(python).kind, 'local-http-tool-required')
 })

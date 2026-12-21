@@ -8,7 +8,7 @@
 
 **An HTTP(S) download control plane for DeepSeek Harness agents.** Hand links to `steward_download`; the steward handles multi-connection transfers, resume, mirror selection, integrity checks and task management, with progress right beside the conversation.
 
-Requirements: DSH `0.3.x` · Node.js ≥ 20 · Current release `0.4.2` · MIT
+Requirements: DSH `0.3.x` · Node.js ≥ 20 · current npm release `0.4.3` · MIT
 
 ## Interface
 
@@ -26,6 +26,7 @@ Requirements: DSH `0.3.x` · Node.js ≥ 20 · Current release `0.4.2` · MIT
 - **Mirrors and signed URLs**: configurable HuggingFace and GitHub Release/Raw mirrors. Expired signed URLs are re-resolved while preserving Range progress.
 - **Task centre**: search and status filters, overall progress ring, file/folder/origin actions, record management, redacted diagnostics, orphan-part scanning and cleanup, in light or dark appearance.
 - **Extensible**: download takeover, plugin-manager bridge, GHD-compatible broker, host `fetch` and subprocess preload. Other plugins can reuse the engine through `ctx.stewardDownloadSdk.bind('my-plugin')` or `dsh-dl-steward/sdk`.
+- **Local API queries**: `steward_local_http` gives agents a read-only GET channel restricted to textual APIs on `127.0.0.1`, `localhost`, or `::1`. It accepts no request body, writes no files, and refuses redirects that leave loopback or downgrade HTTPS. It neither replaces `steward_download` nor relaxes remote-download restrictions.
 
 > Background tasks do not interrupt the conversation by default. Only an explicit `wake:true` notifies an idle calling agent once on completion, failure or source-needed status.
 
@@ -34,7 +35,7 @@ Requirements: DSH `0.3.x` · Node.js ≥ 20 · Current release `0.4.2` · MIT
 From npm (or search for `dsh-dl-steward` in the plugin marketplace / DSH plugin manager):
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.4.2
+dsh plugin --profile desktop add dsh-dl-steward@0.4.3
 ```
 
 Restart DSH once if the entry does not appear after first install or upgrade. For development, link a clone with `dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward`.
@@ -57,6 +58,7 @@ Give the agent a download link in chat, or ask it to call `steward_download` dir
 | --- | --- |
 | `steward_download` | Submit links. Optional fields: `folder`, `name`, `headers`, `conflict`, `connections`, `autoSpeedUp`, `speedLimit`, `sha256`, `alternateUrls`, `parallelSources`, `clientRequestId`, `wait` / `timeoutMs`, `wake`. |
 | `steward_tasks` | `summary` / `list` / `get` / `wait` / `pause` / `resume` / `cancel` / `remove` / `diagnostics` / `doctor` / `probe` / `audit` / `orphans` / `cleanup_orphans` / `events` / `orphan_policy`. |
+| `steward_local_http` | Read-only `GET` against textual HTTP(S) APIs on loopback. Takes `url` plus optional `headers` / `timeoutMs` / `maxBytes`; refuses binaries, attachments, compressed responses, embedded credentials, and redirects outside loopback. |
 
 Ordinary web pages remain readable through `web_fetch`. Explicit plain-text GitHub Raw documents, source and config files may also be read directly; binaries, archives, executables, models, media, fonts, office files and unknown formats go through the download steward.
 
@@ -64,6 +66,7 @@ Ordinary web pages remain readable through `web_fetch`. Explicit plain-text GitH
 
 - Public HTTP(S) only. Private, loopback and restricted targets and unsafe redirects are rejected; destinations must stay inside authorized roots.
 - The command guard and subprocess preload intercept common bypasses, but **this is not a guarantee over arbitrary plugin code**: direct `node:http(s)`, pre-cached `fetch`, native downloaders, or `child_process` bypassing the DSH subprocess service may not be intercepted. In-process policy is not a replacement for OS-level network sandboxing.
+- Scripts statically proven to reach only loopback remain allowed. Loopback attempts from terminals through `curl`, `Invoke-RestMethod`, `requests`, `uvx`, and similar clients receive a neutral hint to use `steward_local_http`; they are not executed, not labelled downloads, and never silently fall back to remote downloading. Unproven targets are not executed.
 - Built for ordinary HTTP(S) files, not BitTorrent, HLS sniffing or stream recording.
 
 ## Development

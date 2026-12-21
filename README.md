@@ -8,7 +8,7 @@
 
 **给 DeepSeek Harness Agent 的 HTTP(S) 下载控制面。** 把链接交给 `steward_download`，由下载管家统一处理多连接传输、续传、镜像选线、完整性校验与任务管理，进度就在对话旁。
 
-适用：DSH `0.3.x` · Node.js ≥ 20 · 当前版本 `0.4.2` · MIT
+适用：DSH `0.3.x` · Node.js ≥ 20 · npm 当前版本 `0.4.3` · MIT
 
 ## 界面
 
@@ -26,6 +26,7 @@
 - **镜像与签名 URL**：支持 HuggingFace、GitHub Release / Raw 镜像前缀和备用线路；签名地址过期时自动重新解析并保留断点。
 - **任务中心**：搜索与状态筛选、总体进度环、文件/目录/来源操作、复制记录、脱敏诊断包、孤儿分片扫描与清理。支持深色/浅色主题。
 - **可扩展**：提供下载接管、插件管理器桥、GHD 兼容 broker、宿主 `fetch` 与子进程 preload；其它插件可通过 `ctx.stewardDownloadSdk.bind('my-plugin')` 或 `dsh-dl-steward/sdk` 接入同一引擎。
+- **本机 API 查询**：`steward_local_http` 为 Agent 提供只读 GET 通道，仅访问 `127.0.0.1` / `localhost` / `::1` 上的文本 API；不接受请求体，不落盘，不跟随离开回环或降级 HTTPS 的重定向。它不代替 `steward_download`，也不会放宽远程下载限制。
 
 > 后台任务默认不打断对话。仅在调用时显式传 `wake:true`、且发起 Agent 空闲时，完成/失败/需换源才通知一次。
 
@@ -34,7 +35,7 @@
 从 npm 安装（插件市场 / DSH 插件管理器中搜索 `dsh-dl-steward` 亦可）：
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.4.2
+dsh plugin --profile desktop add dsh-dl-steward@0.4.3
 ```
 
 首次安装或升级后若未出现入口，重启一次 DSH。开发时可在源码目录执行 `dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward` 本地挂载。
@@ -57,6 +58,7 @@ dsh plugin --profile desktop add dsh-dl-steward@0.4.2
 | --- | --- |
 | `steward_download` | 提交链接。可选 `folder`、`name`、`headers`、`conflict`、`connections`、`autoSpeedUp`、`speedLimit`、`sha256`、`alternateUrls`、`parallelSources`、`clientRequestId`、`wait` / `timeoutMs`、`wake`。 |
 | `steward_tasks` | `summary` / `list` / `get` / `wait` / `pause` / `resume` / `cancel` / `remove` / `diagnostics` / `doctor` / `probe` / `audit` / `orphans` / `cleanup_orphans` / `events` / `orphan_policy`。 |
+| `steward_local_http` | 只读 `GET` 本机回环 HTTP(S) 文本 API。只接受 `url` 及可选的 `headers` / `timeoutMs` / `maxBytes`；拒绝二进制、附件、压缩响应、URL 内嵌凭据和离开回环的重定向。 |
 
 普通网页仍可用 `web_fetch` 阅读；GitHub Raw 上明确的纯文本、源码与配置文件也允许直接读取。二进制、归档、可执行文件、模型、媒体、字体、办公文档及未知格式仍交给下载管家。
 
@@ -64,6 +66,7 @@ dsh plugin --profile desktop add dsh-dl-steward@0.4.2
 
 - 仅下载公网 HTTP(S)；拒绝私网、回环、危险重定向等受限目标，保存位置必须位于授权目录内。
 - 命令 guard 与子进程 preload 拦截常见绕过，但**不宣称接管任意插件代码**：直接使用 `node:http(s)`、提前缓存的 `fetch`、原生下载器、或绕过 DSH 子进程服务直接 `child_process` 的代码可能不被接管。进程内防护不能替代系统级网络沙箱。
+- 能够静态证明只访问本机的脚本按原规则放行；终端里的 `curl` / `Invoke-RestMethod` / `requests` / `uvx` 等回环请求会得到中性的改用 `steward_local_http` 提示，不执行、不称作下载，也不自动回退到远程下载。无法证明目标时不执行。
 - 面向普通 HTTP(S) 文件；不是 BT、HLS 流媒体嗅探或录制器。
 
 ## 开发

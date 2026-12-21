@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.3 — 2026-12-22
+
+### Changed
+- **本机请求不再被误称下载，未证明目标时不执行**：能静态证明只访问回环地址的 Node/Python 查询继续直接放行。纯 Node 脚本目标无法证明时，不再一律报成下载命令；但只有确认继承了 preload 的运行时入口才交给实际目标检查。普通 `pwsh`、`bash`、`terminal_send` 和 CUA `cua_run_code` 没有已证实的运行时兜底，此类命令保持未执行，并使用中性提示「无法确认这段脚本是否仅访问本机，本次未执行」，不出现拦截、下载命令或下载管家字样。已明确能识别的远程下载、绕过命令及缺少运行时兜底的 Python 仍按原规则处理。
+- **运行时入口明确收敛到 DSH PTC `run_code`**：该工具的 Node worker 由 `prepareSubprocessSpec` 注入 `preload.cjs`，静态无法证明的调用才能由其按实际 URL 检查；不把其他「看起来像 Node」的命令视为已受保护。preload 的 `fetch`、`http(s).request/get`、`http2`、`net/tls` 等运行时检查共用同一目标判定：实际回环请求放行，实际远程请求停止，并按行为提示 `steward_download`、`web_fetch` 或当前远程网络限制。Worker 中的请求同样经过检查。
+- **重定向不继承本机许可**：运行时守卫接管 `fetch` 的重定向，每一跳都按下一跳的实际目标重新校验。本机地址跳到远程时在发出远程请求前拦截，错误只显示脱敏地址；本机跳本机仍正常完成，并保留状态、响应内容和重定向后的 URL。跨源重定向不转发调用方自带的敏感请求头（如 `Authorization`、`Cookie`）。
+- **新增只读 `steward_local_http`**：仅访问 `127.0.0.1` / `localhost` / `::1` 上的文本 HTTP(S) API，只接受 GET、无请求体、不落盘、不携带用户凭据；拒绝二进制/附件/压缩响应。最多 8 次回环内重定向，离开回环或从 HTTPS 降级到 HTTP 时拒绝；跨 origin 跳转剥离 `Authorization` / `Cookie` / `X-*`，循环重定向有上限，超时可中断；大响应按 `maxBytes` 截断并标记。静态可证明的本机 Node 调用继续放行；终端里的 curl / PowerShell / Python / uvx 本机请求改为不执行的 `STEWARD_LOCAL_HTTP_TOOL_REQUIRED` 提示与工具 handoff，不再称作下载。
+
+### Tests
+- 新增 `tests/guard-runtime-target.test.mjs`（6 项）：未证明运行时入口的 Node 目标保持未执行且提示中性；只有 DSH PTC `run_code` 可把静态未证明的调用交给 preload，`pwsh`、`terminal_send`、`cua_run_code` 不放行；动态拼接/环境变量/数组路径访问真实本机服务成功；运行时动态选择远程目标被拦且提示清晰、不泄露 token；本机跳远程被拦、本机跳本机正常；父进程派生的内联 Node 子进程同样受守卫保护。另调既有命令守卫对未证明 Node 调用的断言为保守不放行。
+- 新增 `tests/local-http.test.mjs`（5 项）：工具注册及 URL/内嵌凭据/回环别名限制、GET 文本 API 与跨源凭据剥离、只读方法及请求头校验、超时与回环内重定向上限，以及真实 DSH 工具输出保持 JSON 对象契约。全量 Node 回归 **297 项：295 通过、2 环境相关跳过、0 失败**。另在运行中的 DSH Desktop 完成工具热重载、只读 GET、重定向、响应截断与超时的实测。
+
 ## 0.4.2 — 2026-12-21
 
 ### Fixed

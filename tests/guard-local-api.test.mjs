@@ -4,7 +4,7 @@ import { analyzeCommand, guardToolCall, guardToolCallDetailed } from '../lib/pol
 
 const pwsh = (command) => ({ name: 'pwsh', arguments: { command } })
 
-test('guard: loopback status/log API with .NET file IO and quoted domains is allowed', () => {
+test('guard: terminal HTTP clients are handed to steward_local_http; static Node fetch stays allowed', () => {
   const commands = [
     `$root='D:\\AI\\Deepseek\\work\\test\\github-accelerator-rs\\smoke-data2';
 $token=(Get-Content "$root\\runtime\\web-token.txt" -Raw).Trim(); $h=@{'X-GHA-Token'=$token}; $s=Invoke-RestMethod -Uri 'http://127.0.0.1:17891/api/status' -Headers $h -TimeoutSec 20; $s | ConvertTo-Json -Depth 6 -Compress | Select-Object -First 1; Write-Output '---UTF8 log---'; [System.IO.File]::ReadAllText("$root\\runtime\\app.log",[System.Text.Encoding]::UTF8)`,
@@ -14,11 +14,23 @@ $token=(Get-Content "$root\\runtime\\web-token.txt" -Raw).Trim(); $h=@{'X-GHA-To
   ]
   for (const command of commands) {
     const result = analyzeCommand(command)
-    assert.equal(result.blocked, false, command + ' -> ' + JSON.stringify(result))
-    assert.equal(result.localOnly, true)
-    assert.equal(guardToolCall(pwsh(command)), undefined)
-    assert.equal(guardToolCallDetailed(pwsh(command)), undefined)
+    assert.equal(result.blocked, true, command + ' -> ' + JSON.stringify(result))
+    assert.equal(result.kind, 'local-http-tool-required')
+    assert.equal(result.localOnly, undefined)
+    const denial = guardToolCall(pwsh(command))
+    assert.ok(denial)
+    assert.equal(denial.info.code, 'STEWARD_LOCAL_HTTP_TOOL_REQUIRED')
+    assert.match(denial.reason, /steward_local_http/)
+    assert.match(denial.reason, /本次未执行/)
+    assert.doesNotMatch(denial.reason, /下载命令|下载管家|已由下载/)
+    const detailed = guardToolCallDetailed(pwsh(command))
+    assert.equal(detailed.kind, 'local-http-tool-required')
+    assert.deepEqual(detailed.handoff, { tool: 'steward_local_http', arguments: {} })
   }
+  const native = `node -e "fetch('http://127.0.0.1:8899/status').then(r=>r.text())"`
+  assert.equal(analyzeCommand(native).blocked, false)
+  assert.equal(analyzeCommand(native).localOnly, true)
+  assert.equal(guardToolCall(pwsh(native)), undefined)
 })
 
 test('guard: remote HTTP clients stay blocked, explain the real cause and never leak the URL', () => {

@@ -5,6 +5,7 @@
  *   - a high-priority system prompt section;
  *   - steward_download: the single download entry point (queue + streaming downloader);
  *   - steward_tasks: list/get/wait/pause/resume/cancel/remove;
+ *   - steward_local_http: 只读、回环限定的本机 HTTP(S) API 通道（不下载、不落盘）；
  *   - tools.guard: blocks curl/wget/fetch/requests/Invoke-WebRequest and web_fetch on direct URLs;
  *   - a subprocess.spawn wrapper that injects lib/preload.cjs into DSH PTC workers.
  */
@@ -31,6 +32,7 @@ import { AgentWakeup, buildTaskSummary } from './lib/agent-wakeup.js'
 import { formatSpeedReceipt } from './lib/explain.js'
 import { runDoctor, formatDoctor, probeUrl, formatProbe } from './lib/operations.js'
 import { AuditLedger, formatAudit } from './lib/audit-ledger.js'
+import { createLocalHttpTool as createLocalHttpToolImpl } from './lib/local-http.js'
 
 export const name = 'dl-steward'
 export const inject = ['tools', 'systemPrompt', 'webServer']
@@ -761,6 +763,7 @@ function installTakeover(scope, manager) {
     if (scope.tools && typeof scope.tools.register === 'function') {
       add(scope.tools.register(createDownloadTool(manager, { wakeup })))
       add(scope.tools.register(createTasksTool(manager, { ledger: manager.auditLedger || null })))
+      add(scope.tools.register(createLocalHttpToolImpl()))
     }
   } catch (error) { if (scope.tools && typeof scope.tools.register === 'function') degrade('tools registration', error) }
 
@@ -858,4 +861,4 @@ export function apply(ctx) {
 }
 
 export { createStewardSdk, StewardSdk, StewardSdkError } from './lib/sdk.js'
-export const __testing = { createDownloadTool, createTasksTool, createTasksHandler, settingsPayload, prepareSubprocessSpec, installSubprocessGuard, makeNodeOptions, PRELOAD_PATH, GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin, readSettings, updateSettings, wrapPluginManager, resolveOpenTarget, openWithDefaultApp, installPluginDownloadBroker, installHostFetchTakeover, installTakeover, AuditLedger }
+export const __testing = { createDownloadTool, createTasksTool, createTasksHandler, createLocalHttpTool: createLocalHttpToolImpl, settingsPayload, prepareSubprocessSpec, installSubprocessGuard, makeNodeOptions, PRELOAD_PATH, GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin, readSettings, updateSettings, wrapPluginManager, resolveOpenTarget, openWithDefaultApp, installPluginDownloadBroker, installHostFetchTakeover, installTakeover, AuditLedger }
