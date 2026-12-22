@@ -233,7 +233,7 @@ test('纯色强调当前页签，策略卡片与详情卡片同宽；遥测条�
   assert.doesNotMatch(source, /data-mode="[^"]+"\] \.steward-fd-rail>i/)
 })
 
-test('任务表头与数据行共享七列等宽轨道：大小、速度、剩余时间独立，标题与数据居中同位', () => {
+test('任务表头与数据行共享七列紧凑轨道：右侧指标收紧，文件名优先拿到剩余宽度', () => {
   // 表头必须在滚动容器内部，和行一起扣掉滚动条占用的宽度；否则右侧列会随宽度差逐渐偏移。
   const scrollStart = source.indexOf("className: 'steward-fd-scroll'")
   const scrollMarkup = source.slice(scrollStart, source.indexOf("className: 'steward-fd-foot'", scrollStart))
@@ -245,12 +245,16 @@ test('任务表头与数据行共享七列等宽轨道：大小、速度、剩�
   assert.ok(scrollMarkup.indexOf("className: 'steward-fd-cols'") < scrollMarkup.indexOf('displayedTasks.length === 0'))
 
   assert.match(source, /\.steward-fd-pill \.steward-fd-cols, \.steward-fd-pill \.steward-fd-row\{display:grid;grid-template-columns:[^}]+\}/)
-  const wideGrid = 'grid-template-columns:68px minmax(180px,2.65fr) 40px minmax(92px,.86fr) minmax(64px,.5fr) minmax(62px,.46fr) 48px'
+  const wideGrid = 'grid-template-columns:48px minmax(180px,1fr) 36px 88px 55px 50px 40px'
   assert.ok(source.includes('.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row{' + wideGrid + '}'))
-  // 文件列吃掉释放出的宽度；状态、进度、大小、速度、剩余时间、操作列都只减不增。
-  assert.ok(2.65 / (2.65 + 0.86 + 0.5 + 0.46) > 1.5 / (1.5 + 1 + 0.66 + 0.7))
-  assert.ok(68 <= 72 && 40 <= 46 && 92 <= 110 && 64 <= 72 && 62 <= 76 && 48 <= 56)
-  assert.match(source, /\.steward-fd-pill \.steward-fd-row\{padding-left:10px;padding-right:10px;column-gap:10px\}/)
+  // 状态列保持 48px；进度、大小、速度、剩余时间、操作列从 40/92/64/62/48 收到 36/88/55/50/40，列距 10→6。
+  assert.ok(source.includes('.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row{padding-left:10px;padding-right:10px;column-gap:6px}'))
+  assert.ok(source.includes('.steward-fd-pill .steward-fd-actions .steward-fd-act-more{min-width:36px}'))
+  const compactFileAt676 = 676 - 20 - 6 * 6 - (48 + 36 + 88 + 55 + 50 + 40)
+  const oldFileAt676 = 676 - 20 - 6 * 10 - (48 + 40 + 92 + 64 + 62 + 48)
+  assert.equal(compactFileAt676, 303)
+  assert.ok(compactFileAt676 - oldFileAt676 === 61, '收紧右侧固定列与列距后，省下 61px 留给文件名')
+  assert.match(source, /\.steward-fd-pill \.steward-fd-row \.steward-fd-status\{height:16px;padding:0;gap:0;line-height:1\}/, '状态列不留无效左右padding，48px轨道里仍能容纳最长文案')
   assert.ok(!source.includes('grid-template-columns:72px minmax(0,1.65fr) 46px minmax(168px,1.05fr) 56px'))
   assert.match(source, /\.steward-fd-pill \.steward-fd-cols\{position:sticky;top:0;z-index:2;[^}]*background-color:var\(--steward-bg\);background-image:linear-gradient\(var\(--steward-head-bg\),var\(--steward-head-bg\)\)/)
   assert.match(source, /\.steward-fd-pill \.steward-fd-scroll\{display:flex;flex-direction:column;max-height:169px;overflow-x:hidden;overflow-y:auto/)

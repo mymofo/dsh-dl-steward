@@ -503,6 +503,7 @@ window.__ModuleLoader__.load({
   --steward-fill-amber:rgba(251,191,36,.21);--steward-edge-amber:rgba(253,224,71,.86);
   --steward-fill-red:rgba(248,113,113,.23);--steward-edge-red:rgba(252,165,165,.88);
   --steward-fill-gray:rgba(148,163,184,.13);--steward-edge-gray:rgba(148,163,184,.50);
+  --steward-fill-missing:rgba(148,163,184,.17);
   --steward-progress-bg:rgba(94,158,255,.26);--steward-progress-fill:rgba(94,158,255,.55);
   --steward-progress-paused-bg:rgba(243,189,103,.22);--steward-progress-paused-fill:rgba(243,189,103,.42);
   --steward-progress-queued-bg:rgba(142,155,180,.20);--steward-progress-queued-fill:rgba(142,155,180,.32);
@@ -528,6 +529,7 @@ window.__ModuleLoader__.load({
   --steward-fill-amber:rgba(217,140,38,.13);--steward-edge-amber:rgba(190,115,20,.58);
   --steward-fill-red:rgba(210,90,80,.12);--steward-edge-red:rgba(185,65,55,.56);
   --steward-fill-gray:rgba(128,128,128,.085);--steward-edge-gray:rgba(128,128,128,.38);
+  --steward-fill-missing:rgba(100,116,139,.14);
   --steward-progress-bg:rgba(37,99,235,.14);--steward-progress-fill:rgba(37,99,235,.34);
   --steward-progress-paused-bg:rgba(217,140,38,.18);--steward-progress-paused-fill:rgba(217,140,38,.40);
   --steward-progress-queued-bg:rgba(105,117,140,.15);--steward-progress-queued-fill:rgba(105,117,140,.28);
@@ -595,23 +597,23 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-file-fill{position:absolute;inset:0 auto 0 0;max-width:100%;border-radius:6px 3px 3px 6px;pointer-events:none;transition:width .45s linear,background-color .2s ease}
 .steward-fd-pill .steward-fd-file-fill[data-status="downloading"], .steward-fd-pill .steward-fd-file-fill[data-status="queued"], .steward-fd-pill .steward-fd-file-fill[data-status="connecting"]{background:var(--steward-fill-blue)}
 .steward-fd-pill .steward-fd-file-fill[data-status="completed"]{background:var(--steward-fill-green);border-radius:6px}
-.steward-fd-pill .steward-fd-file-fill[data-status="paused"], .steward-fd-pill .steward-fd-file-fill[data-status="skipped"]{background:var(--steward-fill-amber)}
+.steward-fd-pill .steward-fd-file-fill[data-status="paused"], .steward-fd-pill .steward-fd-file-fill[data-status="waiting_network"], .steward-fd-pill .steward-fd-file-fill[data-status="skipped"]{background:var(--steward-fill-amber)}
 .steward-fd-pill .steward-fd-file-fill[data-status="failed"]{background:var(--steward-fill-red)}
 .steward-fd-pill .steward-fd-file-fill[data-status="cancelled"]{background:var(--steward-fill-gray)}
 .steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="downloading"], .steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="queued"], .steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="connecting"]{box-shadow:inset -1.5px 0 0 var(--steward-edge-blue)}
-.steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="paused"], .steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="skipped"]{box-shadow:inset -1.5px 0 0 var(--steward-edge-amber)}
+.steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="paused"], .steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="waiting_network"], .steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="skipped"]{box-shadow:inset -1.5px 0 0 var(--steward-edge-amber)}
 .steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="failed"]{box-shadow:inset -1.5px 0 0 var(--steward-edge-red)}
 .steward-fd-pill .steward-fd-file-fill[data-partial="true"][data-status="cancelled"]{box-shadow:inset -1.5px 0 0 var(--steward-edge-gray)}
+/* Keep the recorded progress geometry, but drop all status hues when the bytes are no longer on disk. */
+.steward-fd-pill .steward-fd-row .steward-fd-file-fill[data-storage="missing"]{background:var(--steward-fill-missing);box-shadow:none}
 .steward-fd-pill .steward-fd-file-name{position:relative;z-index:1;display:block;width:100%;min-width:0;padding:0 7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;color:var(--steward-text);font-size:11px;font-weight:600;line-height:20px;letter-spacing:.005em}
-.steward-fd-pill .steward-fd-status{display:inline-flex;align-items:center;justify-self:center;gap:4px;height:20px;padding:0 6px;border:1px solid transparent;border-radius:999px;font-size:11px;font-weight:600;line-height:1;white-space:nowrap}
-.steward-fd-pill .steward-fd-status-dot{width:4.5px;height:4.5px;border-radius:50%;background:currentColor;flex:0 0 auto}
+.steward-fd-pill .steward-fd-status{display:inline-flex;align-items:center;justify-self:center;gap:4px;height:20px;padding:0 3px;border:0;border-radius:0;background:transparent;font-size:11px;font-weight:600;line-height:1;white-space:nowrap}
 .steward-fd-pill .steward-fd-status-icon{display:none;font-style:normal;font-size:11px;font-weight:700;line-height:1;text-align:center}
-.steward-fd-pill .steward-fd-status[data-status="downloading"], .steward-fd-pill .steward-fd-status[data-status="queued"], .steward-fd-pill .steward-fd-status[data-status="connecting"]{color:var(--steward-blue);background:var(--steward-blue-soft);border-color:var(--steward-blue-border)}
-.steward-fd-pill .steward-fd-status[data-status="downloading"] .steward-fd-status-dot{animation:steward-pulse 1.8s ease-in-out infinite}
-.steward-fd-pill .steward-fd-status[data-status="completed"]{color:var(--steward-green);background:var(--steward-green-soft);border-color:var(--steward-green-border)}
-.steward-fd-pill .steward-fd-status[data-status="paused"], .steward-fd-pill .steward-fd-status[data-status="skipped"]{color:var(--steward-amber);background:var(--steward-amber-soft);border-color:var(--steward-amber-border)}
-.steward-fd-pill .steward-fd-status[data-status="failed"]{color:var(--steward-red);background:var(--steward-red-soft);border-color:var(--steward-red-border)}
-.steward-fd-pill .steward-fd-status[data-status="cancelled"]{color:var(--steward-gray);background:var(--steward-gray-soft);border-color:transparent}
+.steward-fd-pill .steward-fd-status[data-status="downloading"], .steward-fd-pill .steward-fd-status[data-status="queued"], .steward-fd-pill .steward-fd-status[data-status="connecting"]{color:var(--steward-blue)}
+.steward-fd-pill .steward-fd-status[data-status="completed"]{color:var(--steward-green)}
+.steward-fd-pill .steward-fd-status[data-status="paused"], .steward-fd-pill .steward-fd-status[data-status="waiting_network"], .steward-fd-pill .steward-fd-status[data-status="skipped"]{color:var(--steward-amber)}
+.steward-fd-pill .steward-fd-status[data-status="failed"]{color:var(--steward-red)}
+.steward-fd-pill .steward-fd-status[data-status="cancelled"]{color:var(--steward-gray)}
 @keyframes steward-pulse{0%,100%{opacity:1}50%{opacity:.42}}
 .steward-fd-pill .steward-fd-pct{min-width:0;font-size:11px;font-weight:600;color:var(--steward-text-2);white-space:nowrap}
 .steward-fd-pill .steward-fd-size{display:flex;justify-content:center;min-width:0;overflow:hidden;white-space:nowrap;text-align:center}
@@ -636,11 +638,19 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-foot-right{display:flex;align-items:center;justify-content:flex-end;gap:10px;min-width:0;flex:1 1 auto;overflow:hidden}
 .steward-fd-pill .steward-fd-foot-note{min-width:0;overflow:hidden;text-overflow:ellipsis;text-align:right;color:var(--steward-muted)}
 .steward-fd-pill .steward-fd-version{flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;font-variant-numeric:tabular-nums;color:var(--steward-muted)}
-.steward-fd-pill .steward-fd-foot-credit{display:inline-flex;align-items:center;gap:3px;min-width:0}
-.steward-fd-pill .steward-fd-foot-brand{display:inline-flex;align-items:center;gap:4px;color:var(--steward-muted);font-weight:500}
-.steward-fd-pill .steward-fd-foot-icon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:16px;height:16px;color:var(--steward-blue)}
-.steward-fd-pill .steward-fd-foot-icon svg{display:block;flex:0 0 auto}
+.steward-fd-pill .steward-fd-foot-credit{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto;min-width:0;white-space:nowrap}
+.steward-fd-pill .steward-fd-foot-brand{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;color:var(--steward-muted);font-weight:500}
+.steward-fd-pill .steward-fd-foot-affix{flex:0 0 auto}
+.steward-fd-pill .steward-fd-foot-icon{display:inline-flex;align-items:center;justify-content:center;flex:0 0 16px;width:16px;height:16px;overflow:hidden;color:var(--steward-blue)}
+.steward-fd-pill .steward-fd-foot-icon svg{display:block;flex:0 0 auto;width:16px;height:16px}
 .steward-fd-pill [hidden]{display:none !important}
+@container steward-dock (max-width:220px){
+  .steward-fd-pill .steward-fd-foot-right{display:none}
+}
+@container steward-dock (max-width:150px){
+  .steward-fd-pill .steward-fd-foot{gap:0}
+  .steward-fd-pill .steward-fd-foot-affix{display:none}
+}
 
 /* 仅在窄于七列表格的下限时切成紧凑单行：大小/速度合成两行，状态收为图标徽标。 */
 @container steward-dock (max-width:660px){
@@ -651,7 +661,7 @@ window.__ModuleLoader__.load({
   .steward-fd-pill .steward-fd-file{grid-area:file;height:20px}
   .steward-fd-pill .steward-fd-file-name{padding:0 7px;line-height:20px}
   .steward-fd-pill .steward-fd-status{grid-area:status;justify-self:center;justify-content:center;gap:0;width:20px;height:20px;padding:0;border-radius:6px}
-  .steward-fd-pill .steward-fd-status-label, .steward-fd-pill .steward-fd-status-dot{display:none}
+  .steward-fd-pill .steward-fd-status-label{display:none}
   .steward-fd-pill .steward-fd-status-icon{display:inline-block}
   .steward-fd-pill .steward-fd-pct{display:none}
   .steward-fd-pill .steward-fd-size{grid-area:size;display:block;line-height:20px}
@@ -749,8 +759,8 @@ window.__ModuleLoader__.load({
 }
 
 /* 清晰任务行：大小、速度、剩余时间分列；仅保留「更多」入口，所有操作集中到展开卡片。 */
-.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row{grid-template-columns:68px minmax(180px,2.65fr) 40px minmax(92px,.86fr) minmax(64px,.5fr) minmax(62px,.46fr) 48px}
-.steward-fd-pill .steward-fd-row{padding-left:10px;padding-right:10px;column-gap:10px}
+.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row{grid-template-columns:48px minmax(180px,1fr) 36px 88px 55px 50px 40px}
+.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row{padding-left:10px;padding-right:10px;column-gap:6px}
 .steward-fd-pill .steward-fd-size-wide{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:0;max-width:100%;text-align:center}
 .steward-fd-pill .steward-fd-size-wide .steward-fd-amount{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-text-2);font-size:11px;line-height:12px;font-variant-numeric:tabular-nums}
 .steward-fd-pill .steward-fd-speed{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-blue);font-size:11px;font-weight:600;line-height:12px;font-variant-numeric:tabular-nums}
@@ -759,7 +769,7 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-eta-cell{color:var(--steward-text-2);font-weight:500}
 .steward-fd-pill .steward-fd-metric-empty{color:var(--steward-faint);font-weight:400}
 .steward-fd-pill .steward-fd-size-compact{display:none}
-.steward-fd-pill .steward-fd-actions .steward-fd-act-more{min-width:44px}
+.steward-fd-pill .steward-fd-actions .steward-fd-act-more{min-width:36px}
 .steward-fd-pill .steward-fd-more{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:18px;margin:0;padding:4.5px 10px;border:0;border-radius:0;background:var(--steward-more-bg)}
 /* 预留的滚动条槽位归子元素自己的盒子：透明右边框+等量负外边距把表头、每一行和「更多」的底色铺到槽位右缘，内容列宽不变且悬停能覆盖整条槽位，不拦截滚动条。 */
 .steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row, .steward-fd-pill .steward-fd-more{margin-right:calc(0px - var(--steward-scroll-gutter,0px));border-right:var(--steward-scroll-gutter,0px) solid transparent;background-clip:border-box}
@@ -792,7 +802,7 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-empty, .steward-fd-pill .steward-fd-row, .steward-fd-pill .steward-fd-more{height:var(--steward-table-row);min-height:var(--steward-table-row);max-height:var(--steward-table-row)}
 .steward-fd-pill .steward-fd-row{align-items:center;padding-top:0;padding-bottom:0;overflow:hidden}
 .steward-fd-pill .steward-fd-empty{padding-top:0;padding-bottom:0;font-size:11px;line-height:19px}
-.steward-fd-pill .steward-fd-row .steward-fd-status{height:16px;padding:0 4px;gap:3px;line-height:1}
+.steward-fd-pill .steward-fd-row .steward-fd-status{height:16px;padding:0;gap:0;line-height:1}
 .steward-fd-pill .steward-fd-row .steward-fd-file{height:18px;border-radius:5px}
 .steward-fd-pill .steward-fd-row .steward-fd-file-fill{border-radius:5px 2px 2px 5px}
 .steward-fd-pill .steward-fd-row .steward-fd-file-fill[data-status="completed"]{border-radius:5px}
@@ -1015,6 +1025,35 @@ window.__ModuleLoader__.load({
       var progressText = (Math.round(pct * 10) / 10) + '%'
       var statusLabel = STATUS_LABEL[task.status] || task.status
       var completed = task.status === 'completed'
+      var finishedFileMissing = completed && task.fileExists === false
+      var finishedFileAvailable = completed && !finishedFileMissing
+      // The folder is for finding/cleaning real artifacts. Completed output
+      // can be opened directly; a non-empty partial is only locatable.
+      var partialAvailable = task.partialExists === true
+      var canOpenFolder = finishedFileAvailable || partialAvailable
+      var folderHint
+      if (finishedFileAvailable) folderHint = undefined
+      else if (partialAvailable) folderHint = completed
+        ? '成品文件已不在；已下载的部分文件仍在磁盘，可打开所在文件夹查看或清理'
+        : (task.status === 'failed'
+          ? '下载失败，但已下载的部分文件仍在磁盘；可打开所在文件夹查看或清理'
+          : '已下载的部分文件仍在磁盘；可打开所在文件夹查看或清理，不能直接打开半成品')
+      else folderHint = finishedFileMissing
+        ? '下载文件已被删除或移动，无法打开所在文件夹'
+        : (task.status === 'failed'
+          ? '下载失败，没有找到残留或可查看的文件，无法打开所在文件夹'
+          : '下载尚未完成，磁盘上没有找到临时文件，无法打开所在文件夹')
+      // Collapsed rows use the progress fill's hue as a storage cue:
+      // status colour while bytes remain on this machine, neutral grey once they do not.
+      // Older servers omit the fields; keep their existing colours and make no factual claim.
+      var storageState = 'unknown'
+      if (completed && typeof task.fileExists === 'boolean') storageState = task.fileExists ? 'present' : 'missing'
+      else if (!completed && typeof task.partialExists === 'boolean') storageState = task.partialExists ? 'partial' : 'missing'
+      var storageHint = storageState === 'present' ? '文件仍在本地硬盘'
+        : storageState === 'partial' ? '本地硬盘保留部分文件'
+          : storageState === 'missing' ? (completed ? '文件已不在本地硬盘' : '本地硬盘没有保留已下载文件') : ''
+      var rowTitle = (task.filePath || task.fileName || task.id) + (storageHint ? ' · ' + storageHint : '')
+      var progressLabel = (task.fileName || task.id || '任务') + ' 下载进度' + (storageHint ? '，' + storageHint : '')
       var canPause = task.canPause === true
       var canResume = task.canResume === true
       var terminal = TERMINAL_STATUS[task.status] === true
@@ -1106,8 +1145,12 @@ window.__ModuleLoader__.load({
         if (resumeButton) panelItems.push(resumeButton)
         panelItems.push(switchButton)
         panelItems.push(cancelButton)
-        if (completed && task.filePath) panelItems.push(uiButton('p-open', '打开', function () { props.onOpen(task, 'file') }, { primary: true }))
-        if (task.folder) panelItems.push(uiButton('p-folder', '文件夹', function () { props.onOpen(task, completed && task.filePath ? 'reveal' : 'folder') }))
+        if (completed && task.filePath) panelItems.push(uiButton('p-open', '打开', function () {
+          if (!finishedFileMissing) props.onOpen(task, 'file')
+        }, { primary: true, disabled: finishedFileMissing, title: finishedFileMissing ? '下载文件已被删除或移动，无法打开' : undefined }))
+        if (task.folder) panelItems.push(uiButton('p-folder', '文件夹', function () {
+          if (canOpenFolder) props.onOpen(task, finishedFileAvailable && task.filePath ? 'reveal' : 'folder')
+        }, { disabled: !canOpenFolder, title: folderHint }))
         if (task.url) panelItems.push(uiButton('p-url', '复制链接', function () { props.onCopy(task.url) }))
         if (task.fileName) panelItems.push(uiButton('p-name', '复制文件名', function () { props.onCopy(task.fileName) }))
         panelItems.push(uiButton('p-remove', '移除记录', function () { props.onAction('remove', task.id) }, { danger: true, listAction: true, busyKey: 'remove:' + task.id, title: '从任务列表移除这条记录（不删除磁盘文件）' }))
@@ -1116,14 +1159,13 @@ window.__ModuleLoader__.load({
 
       var metaText = parts.join(' · ')
       return h('div', { className: 'steward-fd-row-wrap', role: 'rowgroup' },
-        h('div', { className: 'steward-fd-row', role: 'row', title: task.filePath || task.fileName || task.id, 'aria-expanded': moreOpen ? 'true' : 'false', onClick: toggleMore },
+        h('div', { className: 'steward-fd-row', role: 'row', title: rowTitle, 'data-storage': storageState, 'aria-expanded': moreOpen ? 'true' : 'false', onClick: toggleMore },
           h('span', { className: 'steward-fd-status', 'data-status': statusKey, role: 'cell', title: statusLabel, 'aria-label': statusLabel },
-            h('i', { className: 'steward-fd-status-dot', 'aria-hidden': 'true' }),
             h('span', { className: 'steward-fd-status-icon', 'aria-hidden': 'true' }, STATUS_ICON[statusKey] || '•'),
             h('span', { className: 'steward-fd-status-label' }, statusLabel)
           ),
           h('div', { className: 'steward-fd-file', role: 'cell' },
-            h('span', { className: 'steward-fd-file-fill', 'data-status': statusKey, 'data-partial': pct > 0 && pct < 100 ? 'true' : 'false', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(pct * 10) / 10), 'aria-label': (task.fileName || task.id || '任务') + ' 下载进度', style: { width: pct + '%' } }),
+            h('span', { className: 'steward-fd-file-fill', 'data-status': statusKey, 'data-storage': storageState, 'data-partial': pct > 0 && pct < 100 ? 'true' : 'false', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(pct * 10) / 10), 'aria-label': progressLabel, style: { width: pct + '%' } }),
             h('span', { className: 'steward-fd-file-name' }, task.fileName || task.id)
           ),
           h('span', { className: 'steward-fd-pct', role: 'cell' }, progressText),
@@ -1636,12 +1678,12 @@ window.__ModuleLoader__.load({
               ),
               h('div', { className: 'steward-fd-foot' },
                 h('span', { className: 'steward-fd-foot-credit' },
-                  h('span', null, '任务由'),
+                  h('span', { className: 'steward-fd-foot-affix steward-fd-foot-prefix' }, '任务由'),
                   h('span', { className: 'steward-fd-foot-brand' },
-                    h('span', { className: 'steward-fd-foot-icon', 'aria-hidden': 'true' }, h(StewardPanelIcon, { size: 15 })),
-                    h('span', null, '下载管家')
+                    h('span', { className: 'steward-fd-foot-icon', 'aria-hidden': 'true' }, h(DownloadGlyph, { size: 15 })),
+                    h('span', { className: 'steward-fd-foot-name' }, '下载管家')
                   ),
-                  h('span', null, '托管')
+                  h('span', { className: 'steward-fd-foot-affix steward-fd-foot-suffix' }, '托管')
                 ),
                 h('span', { className: 'steward-fd-foot-right' },
                   h('span', { className: 'steward-fd-foot-note' }, '清理仅移除界面记录，不删除磁盘文件'),
@@ -2100,32 +2142,17 @@ window.__ModuleLoader__.load({
 
     function DownloadGlyph(props) {
       var size = props && props.size ? props.size : 16
-      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
-        h('path', { d: 'M12 3.5v11' }),
-        h('path', { d: 'M7.5 10l4.5 4.5L16.5 10' }),
-        h('path', { d: 'M5 17.5v1.2c0 1 .8 1.8 1.8 1.8h10.4c1 0 1.8-.8 1.8-1.8v-1.2' })
+      // 与品牌标志同形：三张向右上错位的圆角卡片，最前的卡片里是下载箭头。
+      // 只用单色描边、不填充也不遮罩；后两层仅画未被前层挡住的轮廓，留出背景。
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+        h('path', { d: 'M4.53 5.93A3.69 3.69 0 0 1 8.22 2.24H19.3A3.69 3.69 0 0 1 23 5.93V11.8A3.69 3.69 0 0 1 21.23 14.94' }),
+        h('path', { d: 'M2.77 9.075A3.69 3.69 0 0 1 6.46 5.385H17.54A3.69 3.69 0 0 1 21.23 9.075V14.94A3.69 3.69 0 0 1 19.47 18.08' }),
+        h('path', { d: 'M4.7 8.5H15.77A3.7 3.7 0 0 1 19.47 12.2V18.05A3.7 3.7 0 0 1 15.77 21.75H4.7A3.7 3.7 0 0 1 1 18.05V12.2A3.7 3.7 0 0 1 4.7 8.5Z' }),
+        h('path', { d: 'M10.23 12.08V16.5M7.25 14.25L10.23 17.35L13.21 14.25' })
       )
     }
 
     var STEWARD_BRAND_ICON = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDI0IiBoZWlnaHQ9IjEwMjQiIHZpZXdCb3g9IjAgMCAxMDI0IDEwMjQiPgo8ZGVmcz4KPGxpbmVhckdyYWRpZW50IGlkPSJiZyIgeDE9IjkwIiB5MT0iNzAiIHgyPSI5NDAiIHkyPSI5NjAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBzdG9wLWNvbG9yPSIjMkIxOTVGIi8+PHN0b3Agb2Zmc2V0PSIuNDgiIHN0b3AtY29sb3I9IiMyNDM5QUQiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMwQzZEQzciLz48L2xpbmVhckdyYWRpZW50Pgo8cmFkaWFsR3JhZGllbnQgaWQ9Imdsb3ciIGN4PSIwIiBjeT0iMCIgcj0iMSIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiIGdyYWRpZW50VHJhbnNmb3JtPSJ0cmFuc2xhdGUoMzAwIDIxOCkgcm90YXRlKDM2KSBzY2FsZSg2MDAgNTAwKSI+PHN0b3Agc3RvcC1jb2xvcj0iIzhGODBGRiIgc3RvcC1vcGFjaXR5PSIuNDIiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM4RjgwRkYiIHN0b3Atb3BhY2l0eT0iMCIvPjwvcmFkaWFsR3JhZGllbnQ+CjxsaW5lYXJHcmFkaWVudCBpZD0iYmFjayIgeDE9IjM2MCIgeTE9IjI3MCIgeDI9IjcyMCIgeTI9IjYwMCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIHN0b3AtY29sb3I9IiM2NTc3Q0YiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMzRDUyQjQiLz48L2xpbmVhckdyYWRpZW50Pgo8bGluZWFyR3JhZGllbnQgaWQ9Im1pZCIgeDE9IjMyMCIgeTE9IjM1MCIgeDI9IjcwMCIgeTI9IjY4MCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIHN0b3AtY29sb3I9IiM4RUIyRkYiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM0RjgzRjIiLz48L2xpbmVhckdyYWRpZW50Pgo8bGluZWFyR3JhZGllbnQgaWQ9ImZyb250IiB4MT0iMzEwIiB5MT0iNDMwIiB4Mj0iNzIwIiB5Mj0iNzYwIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHN0b3Agc3RvcC1jb2xvcj0iI0ZGRkZGRiIvPjxzdG9wIG9mZnNldD0iLjU4IiBzdG9wLWNvbG9yPSIjRjdGQkZGIi8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjRENFRUZGIi8+PC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJhcnJvdyIgeDE9IjQ5MCIgeTE9IjUwMCIgeDI9IjQ5MCIgeTI9IjY2MCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIHN0b3AtY29sb3I9IiMyNDE5NUYiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxMjNDOTEiLz48L2xpbmVhckdyYWRpZW50Pgo8ZmlsdGVyIGlkPSJzaGFkb3ciIHg9Ii0zMCUiIHk9Ii0zMCUiIHdpZHRoPSIxNjAlIiBoZWlnaHQ9IjE3MCUiPjxmZURyb3BTaGFkb3cgZHg9IjAiIGR5PSIxOCIgc3RkRGV2aWF0aW9uPSIxOCIgZmxvb2QtY29sb3I9IiMwNzA5MkEiIGZsb29kLW9wYWNpdHk9Ii4zNCIvPjwvZmlsdGVyPgo8ZmlsdGVyIGlkPSJzb2Z0IiB4PSItMzAlIiB5PSItMzAlIiB3aWR0aD0iMTYwJSIgaGVpZ2h0PSIxNjAlIj48ZmVEcm9wU2hhZG93IGR4PSIwIiBkeT0iOSIgc3RkRGV2aWF0aW9uPSIxMSIgZmxvb2QtY29sb3I9IiMwQTFENjMiIGZsb29kLW9wYWNpdHk9Ii4yNSIvPjwvZmlsdGVyPgo8L2RlZnM+CjxyZWN0IHg9IjQ0IiB5PSI0NCIgd2lkdGg9IjkzNiIgaGVpZ2h0PSI5MzYiIHJ4PSIyMjYiIGZpbGw9InVybCgjYmcpIi8+PHJlY3QgeD0iNDQiIHk9IjQ0IiB3aWR0aD0iOTM2IiBoZWlnaHQ9IjkzNiIgcng9IjIyNiIgZmlsbD0idXJsKCNnbG93KSIvPjxyZWN0IHg9IjYyIiB5PSI2MiIgd2lkdGg9IjkwMCIgaGVpZ2h0PSI5MDAiIHJ4PSIyMTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLW9wYWNpdHk9Ii4xNiIgc3Ryb2tlLXdpZHRoPSIzIi8+CjxnIGZpbHRlcj0idXJsKCNzb2Z0KSI+PHJlY3QgeD0iMzM2IiB5PSIyNzYiIHdpZHRoPSI0NjAiIGhlaWdodD0iMzMwIiByeD0iOTIiIGZpbGw9InVybCgjYmFjaykiIHN0cm9rZT0iI0M0RDBGRiIgc3Ryb2tlLW9wYWNpdHk9Ii4zNCIgc3Ryb2tlLXdpZHRoPSIzIi8+PHJlY3QgeD0iNjgyIiB5PSIzMTAiIHdpZHRoPSI3MCIgaGVpZ2h0PSIxNCIgcng9IjciIGZpbGw9IiNFMEU4RkYiIGZpbGwtb3BhY2l0eT0iLjgyIi8+PC9nPgo8ZyBmaWx0ZXI9InVybCgjc29mdCkiPjxyZWN0IHg9IjI5MiIgeT0iMzU0IiB3aWR0aD0iNDYwIiBoZWlnaHQ9IjMzMCIgcng9IjkyIiBmaWxsPSJ1cmwoI21pZCkiIHN0cm9rZT0iI0UzRURGRiIgc3Ryb2tlLW9wYWNpdHk9Ii40NiIgc3Ryb2tlLXdpZHRoPSIzIi8+PHJlY3QgeD0iNjA2IiB5PSIzODgiIHdpZHRoPSIxMDIiIGhlaWdodD0iMTYiIHJ4PSI4IiBmaWxsPSIjRjRGOEZGIiBmaWxsLW9wYWNpdHk9Ii45Ii8+PC9nPgo8ZyBmaWx0ZXI9InVybCgjc2hhZG93KSI+PHJlY3QgeD0iMjQ4IiB5PSI0MzIiIHdpZHRoPSI0NjAiIGhlaWdodD0iMzMwIiByeD0iOTIiIGZpbGw9InVybCgjZnJvbnQpIiBzdHJva2U9IiNGRkZGRkYiIHN0cm9rZS1vcGFjaXR5PSIuODYiIHN0cm9rZS13aWR0aD0iMyIvPjwvZz4KPGcgZmlsdGVyPSJ1cmwoI3NvZnQpIj48cGF0aCBkPSJNNDc4IDUyMVY2MjggTTQwNCA1NzVMNDc4IDY1Mkw1NTIgNTc1IiBmaWxsPSJub25lIiBzdHJva2U9InVybCgjYXJyb3cpIiBzdHJva2Utd2lkdGg9IjQ4IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+Cjwvc3ZnPg=='
-
-    function StewardPanelIcon(props) {
-      var size = props && props.size ? props.size : 16
-      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true', style: { flex: '0 0 auto', display: 'block' } },
-        h('defs', {},
-          h('mask', { id: 'steward-fd-outline-mask', maskUnits: 'userSpaceOnUse', x: 0, y: 0, width: 24, height: 24 },
-            h('rect', { x: 0, y: 0, width: 24, height: 24, fill: '#fff', stroke: 'none' }),
-            h('rect', { x: 1.3, y: 7.3, width: 17.4, height: 15.4, rx: 4.8, fill: '#000', stroke: 'none' })
-          )
-        ),
-        h('g', { mask: 'url(#steward-fd-outline-mask)' },
-          h('rect', { x: 8.6, y: 2.2, width: 12.4, height: 10.4, rx: 3, fill: 'none', stroke: 'currentColor', strokeWidth: 1.55, opacity: '.55' }),
-          h('rect', { x: 5.5, y: 5.3, width: 13.6, height: 11.2, rx: 3.25, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, opacity: '.8' })
-        ),
-        h('rect', { x: 2.4, y: 8.4, width: 15.2, height: 13.2, rx: 4.1, fill: 'none', stroke: 'currentColor' }),
-        h('path', { d: 'M9.9 12v5.5 M7.2 14.8l2.7 2.9 2.7-2.9', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8 })
-      )
-    }
 
     function StewardSwitch(props) {
       // role=switch is a button, so its accessible name/description must be
@@ -2882,7 +2909,7 @@ window.__ModuleLoader__.load({
           id: STEWARD_PANEL_ID,
           order: 15,
           label: function () { return '下载管家' },
-        }, StewardPanelIcon)
+        }, DownloadGlyph)
       },
     }
     plugin.__testing = {

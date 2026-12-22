@@ -64,11 +64,11 @@ test('底部操作条贴底、背景独立分层，切换页签会重置内容�
   assert.match(source, /h\('div', \{ className: 'steward-fd-content', ref: contentRef \}, body\)/)
 })
 
-test('内联品牌图标只使用线条，设置页新结构保留高级选项与真实保存入口', () => {
-  const icon = source.slice(source.indexOf('function StewardPanelIcon'), source.indexOf('function StewardSwitch'))
+test('页脚使用透明单线下载标识，设置页新结构保留高级选项与真实保存入口', () => {
+  const icon = source.slice(source.indexOf('function DownloadGlyph'), source.indexOf('var STEWARD_BRAND_ICON'))
   assert.match(icon, /fill: 'none'/)
-  assert.doesNotMatch(icon, /fill: 'currentColor'/)
-  assert.match(icon, /mask: 'url\(#steward-fd-outline-mask\)'/)
+  assert.match(icon, /stroke: 'currentColor'/)
+  assert.doesNotMatch(icon, /<mask|<image|mask:/)
   assert.match(source, /className: 'steward-fd-advanced'/)
   assert.match(source, /className: 'steward-fd-grid4'/)
   assert.match(source, /id: 'steward-setting-conflictPolicy'/)
@@ -84,7 +84,7 @@ test('手动下载输入区更高、主按钮更紧凑，重复说明卡已移�
   assert.match(source, /\.steward-fd-quick-row\{display:flex;flex-direction:column;align-items:stretch;gap:8px\}/)
   assert.doesNotMatch(source, /工作方式与边界/)
   assert.doesNotMatch(source, /下载引擎运行中/)
-  assert.match(source, /className: 'steward-fd-foot-credit'[\s\S]{0,520}'任务由'[\s\S]{0,260}'steward-fd-foot-icon'[\s\S]{0,220}StewardPanelIcon, \{ size: 15 \}[\s\S]{0,220}'下载管家'[\s\S]{0,80}'托管'/)
+  assert.match(source, /className: 'steward-fd-foot-credit'[\s\S]{0,220}'任务由'[\s\S]{0,260}steward-fd-foot-icon'[\s\S]{0,220}DownloadGlyph, \{ size: 15 \}[\s\S]{0,220}className: 'steward-fd-foot-name'[\s\S]{0,80}'下载管家'[\s\S]{0,160}'托管'/)
   assert.ok(!source.includes("'任务由 dsh-dl-steward 托管'"))
 })
 
@@ -114,7 +114,7 @@ test('设置页移除顶部小标题与副文案，自动提速和自动选线�
 })
 
 test('任务表格：表头居中、诊断条紧凑、状态列位于最左侧', () => {
-  assert.match(source, /grid-template-columns:68px minmax\(180px,2\.65fr\) 40px minmax\(92px,\.86fr\) minmax\(64px,\.5fr\) minmax\(62px,\.46fr\) 48px/)
+  assert.match(source, /grid-template-columns:48px minmax\(180px,1fr\) 36px 88px 55px 50px 40px/)
   assert.match(source, /\.steward-fd-pill \.steward-fd-cols\{[^}]*text-align:center\}/)
   assert.match(source, /\.steward-fd-pill \.steward-fd-col-pct, \.steward-fd-pill \.steward-fd-col-ops\{text-align:center\}/)
   assert.doesNotMatch(source, /\.steward-fd-pill \.steward-fd-diag\{/)
@@ -138,4 +138,23 @@ test('任务行各列内容居中，空筛选结果与单行任务同高', () =>
   assert.match(source, /\.steward-fd-pill \.steward-fd-size-wide\{[^}]*align-items:center/)
   assert.match(source, /\.steward-fd-pill \.steward-fd-detail\{[^}]*text-align:center/)
   assert.match(source, /\.steward-fd-pill \.steward-fd-actions\{[^}]*justify-content:center/)
+})
+
+test('任务状态只用语义色文字表达，不显示前置圆点、胶囊底色或描边，状态列收窄后文件列优先增宽', () => {
+  const base = source.match(/\.steward-fd-pill \.steward-fd-status\{[^}]*\}/)?.[0] || ''
+  assert.match(base, /border:0/)
+  assert.match(base, /background:transparent/)
+  const paletteStart = source.indexOf('.steward-fd-pill .steward-fd-status[')
+  const palette = source.slice(paletteStart, source.indexOf('.steward-fd-pill .steward-fd-pct{', paletteStart))
+  const stateRules = [...palette.matchAll(/\.steward-fd-pill \.steward-fd-status\[data-status=[^{]+\{[^}]*\}/g)].map((rule) => rule[0]).join('\n')
+  assert.match(stateRules, /data-status="completed"\]\{color:var\(--steward-green\)\}/)
+  assert.match(stateRules, /data-status="failed"\]\{color:var\(--steward-red\)\}/)
+  assert.match(stateRules, /data-status="cancelled"\]\{color:var\(--steward-gray\)\}/)
+  assert.doesNotMatch(stateRules, /background(?:-color)?:|border(?:-color)?:/)
+  assert.ok(!source.includes('steward-fd-status-dot'))
+  const taskRow = source.slice(source.indexOf("className: 'steward-fd-row', role: 'row'"), source.indexOf("className: 'steward-fd-pct'", source.indexOf("className: 'steward-fd-row', role: 'row'")))
+  assert.ok(taskRow.includes("className: 'steward-fd-status'"))
+  assert.ok(taskRow.includes("className: 'steward-fd-status-label'"))
+  assert.ok(taskRow.includes("className: 'steward-fd-status-icon'"), '窄屏仅保留单个状态图标，不渲染前置圆点')
+  assert.match(source, /grid-template-columns:48px minmax\(180px,1fr\) 36px 88px 55px 50px 40px/)
 })

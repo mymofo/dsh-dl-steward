@@ -8,7 +8,7 @@
 
 **An HTTP(S) download control plane for DeepSeek Harness agents.** Hand links to `steward_download`; the steward handles multi-connection transfers, resume, mirror selection, integrity checks and task management, with progress right beside the conversation.
 
-Requirements: DSH `0.3.x` · Node.js ≥ 20 · current release `0.4.4` · MIT
+Requirements: DSH `0.3.x` · Node.js ≥ 20 · current version `0.4.5` · MIT
 
 ## Interface
 
@@ -24,7 +24,7 @@ Requirements: DSH `0.3.x` · Node.js ≥ 20 · current release `0.4.4` · MIT
 - **Fast, resilient transfers**: 8 connections by default and up to 64, verified auto speed-up, slow-tail rebalancing and resumable downloads. Servers without Range support fall back to one stream with a clear reason.
 - **Sources and integrity**: caller SHA-256, alternate URLs and checksum-gated cross-source range sharding. Automatically adopts GitHub Release `digest`, npm `integrity`, PyPI `sha256` and HuggingFace LFS OIDs when available.
 - **Mirrors and signed URLs**: configurable HuggingFace and GitHub Release/Raw mirrors. Expired signed URLs are re-resolved while preserving Range progress.
-- **Task centre**: search and status filters, overall progress ring, file/folder/origin actions, record management, redacted diagnostics, orphan-part scanning and cleanup, in light or dark appearance.
+- **Task centre**: search and status filters, overall progress ring, file/folder/origin actions, record management, redacted diagnostics, orphan-part scanning and cleanup. Actions reflect the actual disk state of completed files, retained partials and removed files: available Open / Folder actions stay enabled, while unavailable ones are greyed out with a reason. Available in light or dark appearance.
 - **Extensible**: download takeover, plugin-manager bridge, GHD-compatible broker, host `fetch` and subprocess preload. Other plugins can reuse the engine through `ctx.stewardDownloadSdk.bind('my-plugin')` or `dsh-dl-steward/sdk`.
 - **Local API queries**: `steward_local_http` gives agents a read-only GET channel restricted to textual APIs on `127.0.0.1`, `localhost`, or `::1`. It accepts no request body, writes no files, and refuses redirects that leave loopback or downgrade HTTPS. It neither replaces `steward_download` nor relaxes remote-download restrictions.
 
@@ -35,7 +35,7 @@ Requirements: DSH `0.3.x` · Node.js ≥ 20 · current release `0.4.4` · MIT
 From npm (or search for `dsh-dl-steward` in the plugin marketplace / DSH plugin manager):
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.4.4
+dsh plugin --profile desktop add dsh-dl-steward@0.4.5
 ```
 
 Restart DSH once if the entry does not appear after first install or upgrade. For development, link a clone with `dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward`.

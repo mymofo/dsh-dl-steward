@@ -8,7 +8,7 @@
 
 **给 DeepSeek Harness Agent 的 HTTP(S) 下载控制面。** 把链接交给 `steward_download`，由下载管家统一处理多连接传输、续传、镜像选线、完整性校验与任务管理，进度就在对话旁。
 
-适用：DSH `0.3.x` · Node.js ≥ 20 · 当前版本 `0.4.4` · MIT
+适用：DSH `0.3.x` · Node.js ≥ 20 · 当前版本 `0.4.5` · MIT
 
 ## 界面
 
@@ -24,7 +24,7 @@
 - **更快、更稳的传输**：默认 8 个初始连接、最高 64，自动提速、慢尾再平衡、断点续传；服务器不支持分段时回退单流并说明原因。
 - **来源与校验**：支持 SHA-256、备用直链、校验保护的跨源并行分片；自动采用 GitHub Release `digest`、npm `integrity`、PyPI `sha256` 与 HuggingFace LFS OID。
 - **镜像与签名 URL**：支持 HuggingFace、GitHub Release / Raw 镜像前缀和备用线路；签名地址过期时自动重新解析并保留断点。
-- **任务中心**：搜索与状态筛选、总体进度环、文件/目录/来源操作、复制记录、脱敏诊断包、孤儿分片扫描与清理。支持深色/浅色主题。
+- **任务中心**：搜索与状态筛选、总体进度环、文件/目录/来源操作、复制记录、脱敏诊断包、孤儿分片扫描与清理。按磁盘实际状态区分成品、残留分片与已删除文件：可用的「打开 / 文件夹」保持可点，其余入口置灰并说明原因。支持深色/浅色主题。
 - **可扩展**：提供下载接管、插件管理器桥、GHD 兼容 broker、宿主 `fetch` 与子进程 preload；其它插件可通过 `ctx.stewardDownloadSdk.bind('my-plugin')` 或 `dsh-dl-steward/sdk` 接入同一引擎。
 - **本机 API 查询**：`steward_local_http` 为 Agent 提供只读 GET 通道，仅访问 `127.0.0.1` / `localhost` / `::1` 上的文本 API；不接受请求体，不落盘，不跟随离开回环或降级 HTTPS 的重定向。它不代替 `steward_download`，也不会放宽远程下载限制。
 
@@ -35,7 +35,7 @@
 从 npm 安装（插件市场 / DSH 插件管理器中搜索 `dsh-dl-steward` 亦可）：
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.4.4
+dsh plugin --profile desktop add dsh-dl-steward@0.4.5
 ```
 
 首次安装或升级后若未出现入口，重启一次 DSH。开发时可在源码目录执行 `dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward` 本地挂载。

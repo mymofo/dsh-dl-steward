@@ -176,3 +176,177 @@ test('状态计数与操作按钮始终贴右，下载中的圆环闪烁只用�
   assert.doesNotMatch(source, /\[data-mode="(?:paused|complete|failed)"\] \.steward-fd-orb\{[^}]*animation:/)
   assert.doesNotMatch(source, /@keyframes steward-orb-blink\{[^}]*(?:width|height|margin|padding|top|left|right|bottom|stroke-dashoffset|filter|box-shadow)/)
 })
+
+test('已完成任务的打开和文件夹按钮跟随文件存在状态，丢失时灰置且不触发操作', () => {
+  state.moreOpen = true
+  const calls = []
+  const stop = () => ({ stopPropagation() {} })
+  const props = (overrides = {}) => taskProps({
+    ...overrides,
+    onOpen: (...args) => calls.push(args),
+  })
+  const buttons = (tree) => {
+    const nodes = walk(tree)
+    return {
+      open: nodes.find((node) => hasClass(node, 'steward-fd-act-p-open')),
+      folder: nodes.find((node) => hasClass(node, 'steward-fd-act-p-folder')),
+    }
+  }
+
+  // 文件仍在：两个按钮正常工作，文件夹按钮定位到成品文件。
+  let pair = buttons(TaskRow(props({ task: { ...completedTask, fileExists: true } })))
+  assert.equal(text(pair.open), '打开')
+  assert.equal(text(pair.folder), '文件夹')
+  assert.notEqual(pair.open.props.disabled, true)
+  assert.notEqual(pair.folder.props.disabled, true)
+  assert.equal(pair.open.props.title, undefined)
+  assert.equal(pair.folder.props.title, undefined)
+  pair.open.props.onClick(stop())
+  pair.folder.props.onClick(stop())
+  assert.deepEqual(calls.map(([task, what]) => [task.id, what]), [['task-1', 'file'], ['task-1', 'reveal']])
+
+  // 文件已删除或移动：仍保留按钮位置以浅灰显示，但原生 disabled 且处理器有防御。
+  calls.length = 0
+  const missing = { ...completedTask, fileExists: false }
+  pair = buttons(TaskRow(props({ task: missing })))
+  assert.equal(text(pair.open), '打开')
+  assert.equal(text(pair.folder), '文件夹')
+  assert.equal(pair.open.props.disabled, true)
+  assert.equal(pair.folder.props.disabled, true)
+  assert.match(pair.open.props.title, /文件.*(?:删除|移动).*无法打开/)
+  assert.match(pair.folder.props.title, /文件.*(?:删除|移动).*无法打开.*文件夹/)
+  pair.open.props.onClick(stop())
+  pair.folder.props.onClick(stop())
+  assert.deepEqual(calls, [], '即使程序直接调用点击处理器也不能打开已丢失的文件或目录')
+  assert.equal(state.moreOpen, true, '禁用按钮不应折叠或收起详情')
+  assert.match(source, /\.steward-fd-btn:disabled\{[^}]*cursor:not-allowed/)
+
+  // 与旧服务端兼容：没有 fileExists 字段时不错误地灰置。
+  const legacy = { ...completedTask }
+  delete legacy.fileExists
+  pair = buttons(TaskRow(props({ task: legacy })))
+  assert.notEqual(pair.open.props.disabled, true)
+  assert.notEqual(pair.folder.props.disabled, true)
+  pair.open.props.onClick(stop())
+  assert.deepEqual(calls.map(([task, what]) => [task.id, what]), [['task-1', 'file']])
+
+  // 下载中但还没有任何落盘分片：文件夹按钮可见，但灰置且处理器有防御。
+  calls.length = 0
+  const active = { ...completedTask, status: 'downloading', fileExists: false }
+  pair = buttons(TaskRow(props({ task: active })))
+  assert.equal(pair.open, undefined)
+  assert.equal(pair.folder.props.disabled, true)
+  assert.match(pair.folder.props.title, /下载尚未完成.*没有.*临时文件.*无法打开所在文件夹/)
+  pair.folder.props.onClick(stop())
+  assert.deepEqual(calls, [], '没有任何部分文件时不能为用户打开空目录')
+
+  // 连接超时失败且从未收到字节：文件夹按钮灰置，提示没有留下可查看的文件。
+  const failed = { ...completedTask, status: 'failed', filePath: '', fileExists: false, received: 0, size: 0 }
+  pair = buttons(TaskRow(props({ task: failed })))
+  assert.equal(pair.open, undefined)
+  assert.equal(text(pair.folder), '文件夹')
+  assert.equal(pair.folder.props.disabled, true)
+  assert.match(pair.folder.props.title, /下载失败.*没有找到.*(?:残留|可查看).*文件.*无法打开所在文件夹/)
+  pair.folder.props.onClick(stop())
+  assert.deepEqual(calls, [], '零下载的失败任务不能打开没有文件的下载目录')
+  const failedButGone = { ...failed, received: 2048, size: 8192 }
+  pair = buttons(TaskRow(props({ task: failedButGone })))
+  assert.equal(pair.folder.props.disabled, true, '进度数字不能代替磁盘检查：分片已清理则灰置')
+  assert.match(pair.folder.props.title, /下载失败.*没有找到.*(?:残留|可查看).*文件.*无法打开所在文件夹/)
+
+  // 下载中已经有部分文件：仅「文件夹」可用，用于查看或清理，不能打开半成品。
+  calls.length = 0
+  const partialActive = { ...completedTask, status: 'downloading', partialExists: true, received: 2048, size: 8192 }
+  pair = buttons(TaskRow(props({ task: partialActive })))
+  assert.equal(pair.open, undefined)
+  assert.equal(text(pair.folder), '文件夹')
+  assert.notEqual(pair.folder.props.disabled, true)
+  assert.match(pair.folder.props.title, /部分文件.*磁盘.*查看.*清理.*不能直接打开/)
+  pair.folder.props.onClick(stop())
+  assert.deepEqual(calls.map(([task, what]) => [task.id, what]), [['task-1', 'folder']])
+
+  // 下载了一部分后失败且分片还在：保留「文件夹」供查找、清理；「打开」不提供。
+  calls.length = 0
+  const partialFailed = { ...completedTask, status: 'failed', filePath: '', partialExists: true, received: 4096, size: 8192 }
+  pair = buttons(TaskRow(props({ task: partialFailed })))
+  assert.equal(pair.open, undefined, '失败的部分文件不是可打开的成品')
+  assert.equal(text(pair.folder), '文件夹')
+  assert.notEqual(pair.folder.props.disabled, true)
+  assert.match(pair.folder.props.title, /下载失败.*部分文件.*磁盘.*查看.*清理/)
+  pair.folder.props.onClick(stop())
+  assert.deepEqual(calls.map(([task, what]) => [task.id, what]), [['task-1', 'folder']])
+})
+
+test('未展开任务行用进度条颜色与灰度区分本机是否还有文件，状态与磁盘事实互不替代', () => {
+  state.moreOpen = false
+  const rowParts = (task) => {
+    const row = walk(TaskRow(taskProps({ task }))).find((node) => hasClass(node, 'steward-fd-row'))
+    const nodes = walk(row)
+    return {
+      row,
+      fill: nodes.find((node) => hasClass(node, 'steward-fd-file-fill')),
+      pct: nodes.find((node) => hasClass(node, 'steward-fd-pct')),
+    }
+  }
+
+  // 完成品还在：保留完成状态的绿色进度与正常可读的百分比。
+  let view = rowParts({ ...completedTask, fileExists: true, partialExists: false })
+  assert.equal(view.fill.props['data-status'], 'completed')
+  assert.equal(view.fill.props['data-storage'], 'present')
+  assert.equal(view.fill.props.style.width, '100%')
+  assert.equal(view.row.props['data-storage'], 'present')
+  assert.match(view.row.props.title, /文件仍在本地硬盘/)
+  assert.match(view.fill.props['aria-label'], /文件仍在本地硬盘/)
+
+  // 完成记录还在，但成品已离开本机：保留整条进度几何，仅降为中性灰，不改成失败状态。
+  view = rowParts({ ...completedTask, fileExists: false, partialExists: false })
+  assert.equal(view.fill.props['data-status'], 'completed')
+  assert.equal(view.fill.props['data-storage'], 'missing')
+  assert.equal(view.fill.props.style.width, '100%')
+  assert.equal(view.pct.children[0], '100%')
+  assert.equal(view.row.props['data-storage'], 'missing')
+  assert.match(view.row.props.title, /文件已不在本地硬盘/)
+  assert.match(view.fill.props['aria-label'], /文件已不在本地硬盘/)
+  assert.doesNotMatch(view.fill.props['aria-label'], /保存在本地|仍在本地/)
+
+  // 失败但分片仍在：保持失败状态的红色和真实进度；分片消失后同一进度改为中性灰。
+  const failedWithBytes = { ...completedTask, status: 'failed', fileExists: false, partialExists: true, received: 16565000, size: 33130000 }
+  view = rowParts(failedWithBytes)
+  assert.equal(view.fill.props['data-status'], 'failed')
+  assert.equal(view.fill.props['data-storage'], 'partial')
+  assert.equal(view.fill.props.style.width, '50%')
+  assert.match(view.row.props.title, /本地硬盘保留部分文件/)
+  assert.match(view.fill.props['aria-label'], /本地硬盘保留部分文件/)
+  view = rowParts({ ...failedWithBytes, partialExists: false })
+  assert.equal(view.fill.props['data-status'], 'failed', '磁盘状态不篡改任务状态')
+  assert.equal(view.fill.props['data-storage'], 'missing')
+  assert.equal(view.fill.props.style.width, '50%', '记录的历史进度仍可见，但必须用灰色表明字节已不在本机')
+  assert.match(view.row.props.title, /本地硬盘没有保留已下载文件/)
+  assert.match(view.fill.props['aria-label'], /本地硬盘没有保留已下载文件/)
+
+  // 0 B 失败没有可染色的进度，仍通过 title/aria 表达本地无文件；进行中的真实部分文件保持状态色。
+  view = rowParts({ ...completedTask, status: 'failed', filePath: '', fileExists: false, partialExists: false, received: 0, size: 0 })
+  assert.equal(view.fill.props['data-storage'], 'missing')
+  assert.equal(view.fill.props.style.width, '0%')
+  assert.match(view.row.props.title, /本地硬盘没有保留已下载文件/)
+  for (const status of ['downloading', 'paused', 'waiting_network', 'cancelled']) {
+    view = rowParts({ ...completedTask, status, fileExists: false, partialExists: true, received: 4096, size: 8192 })
+    assert.equal(view.fill.props['data-storage'], 'partial', `${status} 有本地分片时应保留状态色`)
+    view = rowParts({ ...completedTask, status, fileExists: false, partialExists: false, received: 4096, size: 8192 })
+    assert.equal(view.fill.props['data-storage'], 'missing', `${status} 无本地文件时必须退为灰色表达`)
+  }
+
+  // 旧服务端不提供字段时保持原有状态色，不凭空断言文件已丢失。
+  view = rowParts({ ...completedTask })
+  assert.equal(view.fill.props['data-storage'], 'unknown')
+  assert.equal(view.row.props['data-storage'], 'unknown')
+  assert.doesNotMatch(view.row.props.title, /本地硬盘/)
+  view = rowParts({ ...completedTask, status: 'downloading', fileExists: false })
+  assert.equal(view.fill.props['data-storage'], 'unknown')
+  assert.doesNotMatch(view.row.props.title, /本地硬盘/)
+
+  // 两套主题都只用中性灰覆盖缺失文件；更高优先级的中性规则必须同时压掉旧状态色和分片色边。
+  assert.match(source, /--steward-fill-missing:rgba\(148,163,184,\.17\)/)
+  assert.match(source, /--steward-fill-missing:rgba\(100,116,139,\.14\)/)
+  assert.match(source, /\.steward-fd-pill \.steward-fd-row \.steward-fd-file-fill\[data-storage="missing"\]\{[^}]*background:var\(--steward-fill-missing\)[^}]*box-shadow:none/)
+})
