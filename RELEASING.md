@@ -9,8 +9,8 @@
 | 源码 | `0.4.5`，发布提交 `a00db1a353f50beb811a44a6c48883383f280507`（tree `f0d8f87a5320979d539a89af8303c3d1bb77b580`），默认分支 `main`；如实显示成品与临时分片的本地状态、紧凑任务栏与列宽、恢复品牌线稿图标和线性页脚 |
 | GitHub `main` | 发布提交 `a00db1a353f50beb811a44a6c48883383f280507`；标签 `v0.4.5`（标签对象 `e68437346b35082bcbbd6bccf99424e9f6cbb8e5`）指向该提交 |
 | npm | `dsh-dl-steward@0.4.5`，registry `https://registry.npmjs.org/`，`access: public`，npm `latest`；43 个文件，1,640,338 字节解包大小，SHA-512 integrity `sha512-3NIsv9lfW/PAtetS+YzBzUx8O2Tq07/ekgjDf9EZfzQPE3XtU8kaiq5MM+FNE3JHgJ6BEwAEzMJRhexqr2GefQ==`，SHA-1 shasum `a71dc861dd9a7939e448ccdfb45c3cead3768523`，SHA-256 `5442f590210e7ff6cab486dbdd790cc8758971b42cf8aaf92c68b0d8c6508463` |
-| GitHub Release | [`v0.4.5`](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.4.5) 已发布并设为 Latest（Release ID `492977469`，发布时间 `2026-12-22T14:26:14Z`）；正文取自本仓库 `CHANGELOG.md` 的 `0.4.5` 节，已核对一致 |
-| 本地验收 | 全量 Node 回归 **315 项：313 通过、2 项环境性跳过、0 失败**；正式 tarball 与仓库的发布运行文件及中英文 README、更新日志 SHA-256 一致；本机 DSH 已更新并确认运行 `0.4.5`（页脚采用与品牌图标对应的线性叠卡 + 下载箭头） |
+| GitHub Release | [`v0.4.5`](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.4.5) 已发布并设为 Latest（Release ID `492977469`，发布时间 `2026-12-22T14:26:14Z`）；更新日志精简后，正文已同步为仓库 `CHANGELOG.md` 的 `0.4.5` 节 |
+| 本地验收 | 全量 Node 回归 **315 项：313 通过、2 项环境性跳过、0 失败**；发布时 tarball 与仓库的发布运行文件及中英文 README、更新日志 SHA-256 一致；本机 DSH 已更新并确认运行 `0.4.5`（页脚采用与品牌图标对应的线性叠卡 + 下载箭头）。之后仅精简更新日志，不再改动 npm 已发布的 0.4.5 包。 |
 | 插件市场 | [收录申请 #24085](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/24085) 仍为 `open`、未合并，市场目录条目不存在，因此尚未上架；0.4.5 未重复提交申请，也不把申请当作已收录。上架后需把市场卡片简介与更新日志同步到 0.4.5 |
 
 发布辅助脚本、凭据中继和临时解包目录只用于本次发布，完成后已删除；不要把 token、cookie 或认证头写入仓库、命令行历史、tarball 或发布说明。
