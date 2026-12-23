@@ -2703,6 +2703,24 @@ window.__ModuleLoader__.load({
         }, 1100)
       }
 
+      function reloadUpdateInstallForVerification(target) {
+        // “installed” here is the installer's report, not proof that the live
+        // plugin switched versions. Reload and let the real runtime version
+        // decide; finishUpdateInstall is only called after that version check.
+        updateBusyRef.current = false
+        if (!mountedRef.current) return
+        if (installTimerRef.current) window.clearTimeout(installTimerRef.current)
+        installTimerRef.current = null
+        setInstallingVersion('')
+        setUpdateInfo({ status: 'installing', latestVersion: target })
+        flash('安装步骤已结束，正在刷新并核对实际版本…')
+        installTimerRef.current = window.setTimeout(function () {
+          installTimerRef.current = null
+          if (!mountedRef.current) return
+          window.location.reload()
+        }, 1100)
+      }
+
       function pollUpdateInstall(target, startedAt) {
         if (!mountedRef.current) return
         if (installTimerRef.current) window.clearTimeout(installTimerRef.current)
@@ -2716,7 +2734,7 @@ window.__ModuleLoader__.load({
             return requestJson(UPDATE_STATUS_URL, 'GET', undefined, 'update-status').then(function (payload) {
               if (!mountedRef.current) return false
               var install = payload.install || {}
-              if (install.status === 'installed') { finishUpdateInstall(target); return true }
+              if (install.status === 'installed') { reloadUpdateInstallForVerification(target); return true }
               if (install.status === 'failed') { failUpdateInstall('安装新版本失败：' + (install.error || '未知错误'), target); return true }
               if (expired) { failUpdateInstall('安装仍在进行，请稍候刷新页面查看版本。', target); return true }
               pollUpdateInstall(target, startedAt)

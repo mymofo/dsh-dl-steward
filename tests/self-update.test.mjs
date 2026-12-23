@@ -95,6 +95,41 @@ test('update service: installer failure is surfaced and can be retried; a runnin
   assert.deepEqual(calls, ['dsh-dl-steward@0.3.1', 'dsh-dl-steward@0.3.1'])
 })
 
+test('update service: an installer result for the old version is a failure, not a successful update', async () => {
+  const errors = []
+  const scheduled = []
+  const service = createUpdateService({
+    currentVersion: '0.4.5',
+    checkUpdate: async () => ({ updateAvailable: true, latestVersion: '0.4.6', status: 'update-available', source: 'npm' }),
+    schedule: (fn) => scheduled.push(fn),
+    installUpdate: async () => ({ ok: true, version: '0.4.5' }),
+    onError: (error) => errors.push(error),
+  })
+  await service.check()
+  await service.beginInstall()
+  await scheduled.shift()()
+  assert.equal(service.snapshot().status, 'failed')
+  assert.equal(service.snapshot().targetVersion, '0.4.6')
+  assert.match(service.snapshot().error, /已安装 v0\.4\.5.*目标 v0\.4\.6.*未生效/)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].code, 'STEWARD_UPDATE_NOT_INSTALLED')
+})
+
+test('update service: matching actual installer version completes the update', async () => {
+  const scheduled = []
+  const service = createUpdateService({
+    currentVersion: '0.4.5',
+    checkUpdate: async () => ({ updateAvailable: true, latestVersion: '0.4.6', status: 'update-available', source: 'npm' }),
+    schedule: (fn) => scheduled.push(fn),
+    installUpdate: async () => ({ ok: true, version: '0.4.6' }),
+  })
+  await service.check()
+  await service.beginInstall()
+  await scheduled.shift()()
+  assert.equal(service.snapshot().status, 'installed')
+  assert.equal(service.snapshot().targetVersion, '0.4.6')
+})
+
 test('update service: missing pluginManager fails clearly without touching the network in default installer', async () => {
   const scheduled = []
   const checked = { updateAvailable: true, latestVersion: '0.3.1', status: 'update-available', source: 'npm' }
@@ -124,4 +159,11 @@ test('host and client expose the guarded self-update route, star link and instal
   assert.match(client, /onClick: updateAvailable \? runUpdateInstall : runUpdateCheck/)
   assert.match(client, /\.steward-fd-star\{/)
   assert.match(client, /\.steward-fd-update-btn\.is-install\{/)
+})
+
+test('client does not claim the target is running merely because the installer status says installed', () => {
+  assert.match(client, /function reloadUpdateInstallForVerification\(target\)/)
+  assert.match(client, /if \(install\.status === 'installed'\) \{ reloadUpdateInstallForVerification\(target\); return true \}/)
+  assert.match(client, /正在刷新并核对实际版本/)
+  assert.doesNotMatch(client, /if \(install\.status === 'installed'\) \{ finishUpdateInstall\(target\)/)
 })

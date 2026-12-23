@@ -2,6 +2,15 @@
 
 All notable changes to `dsh-dl-steward`. This file is kept concise; older detailed notes are available in the repository history.
 
+## 0.4.7 — 2026-12-23
+
+### Fixed
+- **在线更新真正落盘并生效。** 修复 `link:` 本地依赖升级到在线 tarball 时，pnpm 沿用旧锁文件、返回成功却仍实际运行 0.4.5 的问题；升级时只暂停该依赖的旧锁解析，并要求安装后的真实版本与目标一致；失败会恢复原锁文件，不再假成功。
+- **更新提示以实际运行版本为准。** 安装器报告完成且当前运行版本已切换后才显示安装成功；仅收到“已安装”状态时先刷新核对，不再把目标版本号提前写到界面或把旧版本误报为更新成功。
+
+### Verification
+- 新增链接依赖升级成功、失败回滚、旧版本假成功拒绝及非链接安装回归；全量 Node 回归 341 项：339 通过、2 项既有环境性跳过、0 失败。
+
 ## 0.4.6 — 2026-12-23
 
 ### Security
