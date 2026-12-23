@@ -4,12 +4,10 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { wrapPluginManager } from '../lib/plugin-manager-bridge.js'
 
 const PACKAGE = 'dsh-dl-steward'
-const fixture = Buffer.from('package fixture')
-const fixtureIntegrity = 'sha512-' + crypto.createHash('sha512').update(fixture).digest('base64')
-
 function makeProfile(t, { linked = true } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-linked-upgrade-'))
   t.after(() => fs.rmSync(base, { recursive: true, force: true }))
@@ -29,7 +27,25 @@ function makeProfile(t, { linked = true } = {}) {
   const manifestPath = path.join(profile, 'package.json')
   fs.writeFileSync(manifestPath, JSON.stringify({ name: 'test-profile', private: true, dependencies: { [PACKAGE]: declared } }))
   const locks = [path.join(profile, 'pnpm-lock.yaml'), path.join(profile, 'node_modules', '.pnpm', 'lock.yaml')]
-  for (const lock of locks) fs.writeFileSync(lock, 'old-' + path.basename(path.dirname(lock)) + '\n')
+  for (const lock of locks) {
+    const label = path.basename(path.dirname(lock))
+    const oldPosix = oldDir.replace(/\\/g, '/')
+    fs.writeFileSync(lock, `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      keep-dependency:
+        specifier: 1.2.3
+        version: 1.2.3
+      dsh-dl-steward:
+        specifier: link:${oldPosix}
+        version: link:../../plugins-src/dsh-dl-steward-0.4.5
+
+# keep-${label}
+`)
+  }
   return { base, profile, packageDir, oldDir, manifestPath, locks }
 }
 
@@ -37,18 +53,22 @@ function installScope(t, profile, original, behaviour = 'normal') {
   const cache = path.join(profile.base, 'cache')
   fs.mkdirSync(cache, { recursive: true })
   const cached = path.join(cache, PACKAGE + '-0.4.6.tgz')
-  fs.writeFileSync(cached, fixture)
+  if (behaviour === 'corrupt') fs.writeFileSync(cached, 'not a tarball')
+  else {
+    const source = path.join(cache, 'package')
+    fs.mkdirSync(source, { recursive: true })
+    fs.writeFileSync(path.join(source, 'package.json'), JSON.stringify({ name: PACKAGE, version: behaviour === 'stale' ? '0.4.5' : '0.4.6' }))
+    execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-czf', cached, '-C', cache, 'package'])
+  }
+  const cacheBytes = fs.readFileSync(cached)
+  const fixtureIntegrity = 'sha512-' + crypto.createHash('sha512').update(cacheBytes).digest('base64')
   const calls = []
   const pm = {
     profile: { dir: profile.profile },
+    async publishAndReload() { return {} },
     async installBundle(spec, options) {
       calls.push({ spec, options: options || {} })
       const manifest = JSON.parse(fs.readFileSync(profile.manifestPath, 'utf8'))
-      if (behaviour === 'fail') {
-        manifest.dependencies[PACKAGE] = 'link:' + profile.oldDir.replace(/\\/g, '/')
-        fs.writeFileSync(profile.manifestPath, JSON.stringify(manifest))
-        throw new Error('pnpm install failed')
-      }
       manifest.dependencies[PACKAGE] = 'file:' + spec.replace(/\\/g, '/')
       fs.writeFileSync(profile.manifestPath, JSON.stringify(manifest))
       if (behaviour === 'stale' || (behaviour === 'pnpm-bug' && profile.locks.some((lock) => fs.existsSync(lock)))) {
@@ -90,13 +110,16 @@ test('online upgrade replaces a link: package and its stale lock resolution even
   assert.equal(result.version, '0.4.6')
   assert.equal(result.stewardTakeover.linkedUpgradeRepaired, true)
   assert.equal(result.stewardTakeover.installedVersion, '0.4.6')
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].spec, cached)
-  assert.deepEqual(calls[0].options.expected, { name: PACKAGE, version: '0.4.6' })
+  assert.equal(calls.length, 0)
   assert.equal(fs.lstatSync(profile.packageDir).isSymbolicLink(), false)
   assert.equal(JSON.parse(fs.readFileSync(path.join(profile.packageDir, 'package.json'), 'utf8')).version, '0.4.6')
-  assert.equal(fs.readFileSync(profile.locks[0], 'utf8'), 'new-root\n')
-  assert.equal(fs.readFileSync(profile.locks[1], 'utf8'), 'new-modules\n')
+  assert.equal(JSON.parse(fs.readFileSync(profile.manifestPath, 'utf8')).dependencies[PACKAGE], 'file:' + path.join(profile.profile, 'node_modules', PACKAGE).replace(/\\/g, '/'))
+  for (const lock of profile.locks) {
+    const text = fs.readFileSync(lock, 'utf8')
+    assert.match(text, /keep-dependency:/)
+    assert.match(text, /specifier: 1\.2\.3/)
+    assert.doesNotMatch(text, /dsh-dl-steward:/)
+  }
   assert.deepEqual(backupFiles(profile), [])
 })
 
@@ -110,20 +133,21 @@ test('online upgrade also repairs a half-upgraded profile whose manifest is alre
   assert.equal(result.version, '0.4.6')
   assert.equal(result.stewardTakeover.linkedUpgradeRepaired, true)
   assert.equal(result.stewardTakeover.installedVersion, '0.4.6')
-  assert.equal(calls.length, 1)
+  assert.equal(calls.length, 0)
   assert.equal(fs.lstatSync(profile.packageDir).isSymbolicLink(), false)
   assert.equal(JSON.parse(fs.readFileSync(path.join(profile.packageDir, 'package.json'), 'utf8')).version, '0.4.6')
-  assert.equal(fs.readFileSync(profile.locks[0], 'utf8'), 'new-root\n')
-  assert.equal(fs.readFileSync(profile.locks[1], 'utf8'), 'new-modules\n')
+  assert.equal(JSON.parse(fs.readFileSync(profile.manifestPath, 'utf8')).dependencies[PACKAGE], 'file:' + path.join(profile.profile, 'node_modules', PACKAGE).replace(/\\/g, '/'))
+  assert.match(fs.readFileSync(profile.locks[0], 'utf8'), /keep-dependency:/)
+  assert.match(fs.readFileSync(profile.locks[1], 'utf8'), /keep-dependency:/)
   assert.deepEqual(backupFiles(profile), [])
 })
 
 test('linked upgrade restores both original lockfiles when the installer fails', async (t) => {
   const profile = makeProfile(t)
-  const { pm } = installScope(t, profile, null, 'fail')
-  await assert.rejects(pm.installBundle(PACKAGE + '@0.4.6'), /pnpm install failed/)
-  assert.equal(fs.readFileSync(profile.locks[0], 'utf8'), 'old-profile\n')
-  assert.equal(fs.readFileSync(profile.locks[1], 'utf8'), 'old-.pnpm\n')
+  const { pm } = installScope(t, profile, null, 'corrupt')
+  const before = profile.locks.map((lock) => fs.readFileSync(lock, 'utf8'))
+  await assert.rejects(pm.installBundle(PACKAGE + '@0.4.6'))
+  assert.deepEqual(profile.locks.map((lock) => fs.readFileSync(lock, 'utf8')), before)
   assert.equal(JSON.parse(fs.readFileSync(profile.manifestPath, 'utf8')).dependencies[PACKAGE].startsWith('link:'), true)
   assert.equal(fs.lstatSync(profile.packageDir).isSymbolicLink(), true)
   assert.deepEqual(backupFiles(profile), [])
@@ -132,9 +156,9 @@ test('linked upgrade restores both original lockfiles when the installer fails',
 test('linked upgrade refuses to report success while the installed package is still the old version', async (t) => {
   const profile = makeProfile(t)
   const { pm } = installScope(t, profile, null, 'stale')
-  await assert.rejects(pm.installBundle(PACKAGE + '@0.4.6'), /实际安装的是 v0\.4\.5.*未达到目标 v0\.4\.6/)
-  assert.equal(fs.readFileSync(profile.locks[0], 'utf8'), 'old-profile\n')
-  assert.equal(fs.readFileSync(profile.locks[1], 'utf8'), 'old-.pnpm\n')
+  const before = profile.locks.map((lock) => fs.readFileSync(lock, 'utf8'))
+  await assert.rejects(pm.installBundle(PACKAGE + '@0.4.6'), /内容与目标插件版本不一致/)
+  assert.deepEqual(profile.locks.map((lock) => fs.readFileSync(lock, 'utf8')), before)
   assert.deepEqual(backupFiles(profile), [])
 })
 
@@ -144,7 +168,7 @@ test('ordinary non-linked installs keep their lockfiles and are still version-ch
   const result = await pm.installBundle(PACKAGE + '@0.4.6')
   assert.equal(result.version, '0.4.6')
   assert.equal(result.stewardTakeover.linkedUpgradeRepaired, undefined)
-  assert.equal(fs.readFileSync(profile.locks[0], 'utf8'), 'old-profile\n')
-  assert.equal(fs.readFileSync(profile.locks[1], 'utf8'), 'old-.pnpm\n')
+  assert.match(fs.readFileSync(profile.locks[0], 'utf8'), /keep-dependency:/)
+  assert.match(fs.readFileSync(profile.locks[1], 'utf8'), /keep-dependency:/)
   assert.deepEqual(backupFiles(profile), [])
 })

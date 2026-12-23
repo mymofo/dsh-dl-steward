@@ -1,6 +1,6 @@
 {
   "name": "dsh-dl-steward",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "private": false,
   "icon": "./assets/icon.svg",
   "description": "下载管家（dsh-dl-steward）— DSH 下载控制面：可信接管、可解释加速、可恢复传输、可审计交付",
