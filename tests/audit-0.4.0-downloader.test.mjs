@@ -473,7 +473,7 @@ test('REL-03 overwrite: failure while moving the old final to backup touches not
   await srv.close()
 })
 
-test('REL-03 pause during in-flight publish rolls the final back to the old file and keeps new bytes in part for resume', async () => {
+test('REL-03 pause during in-flight publish cannot revoke a commit; the verified final completes', async () => {
   const oldBytes = Buffer.from('OLD-PAUSE-FINAL-' + 'p'.repeat(2048))
   const newBytes = crypto.randomBytes(72 * 1024)
   const srv = await startServer(rangePublisher(() => newBytes))
@@ -495,14 +495,10 @@ test('REL-03 pause during in-flight publish rolls the final back to the old file
     const task = manager.submit(srv.url + '/paused.bin', { name: 'paused.bin', conflict: 'overwrite' })
     await publishStarted.promise
     const paused = manager.pause(task.id)
-    assert.equal(paused.status, 'paused')
+    // Publication is a short commit phase. pause() reports the real in-flight
+    // state and does not bump generation or report "paused" until it settles.
+    assert.equal(paused.status, 'downloading')
     gate.resolve()
-    await waitFor(() => fs.existsSync(part) && fs.existsSync(final) && fs.readFileSync(final).equals(oldBytes), 4000, 'rollback after pause during publish')
-    assert.equal(manager.get(task.id).status, 'paused')
-    assert.deepEqual(await fsp.readFile(final), oldBytes)
-    assert.deepEqual(await fsp.readFile(part), newBytes)
-    assert.deepEqual((await fsp.readdir(path.join(root, 'downloads'))).filter((n) => n.includes('.steward.bak')), [])
-    manager.resume(task.id)
     const done = (await manager.wait(task.id, 6000)).tasks[0]
     assert.equal(done.status, 'completed', JSON.stringify(done))
     assert.deepEqual(await fsp.readFile(final), newBytes)
@@ -511,7 +507,7 @@ test('REL-03 pause during in-flight publish rolls the final back to the old file
   } finally { gate.resolve(); if (restore) restore(); manager.dispose(); await srv.close() }
 })
 
-test('REL-03 cancel during in-flight publish restores old final, deletes only the staged new file, and stays cancelled', async () => {
+test('REL-03 cancel during publish waits for commit, then identity-deletes only its own completed final', async () => {
   const oldBytes = Buffer.from('OLD-CANCEL-FINAL-' + 'c'.repeat(2048))
   const newBytes = crypto.randomBytes(72 * 1024)
   const srv = await startServer(rangePublisher(() => newBytes))
@@ -533,11 +529,11 @@ test('REL-03 cancel during in-flight publish restores old final, deletes only th
     const task = manager.submit(srv.url + '/cancelled.bin', { name: 'cancelled.bin', conflict: 'overwrite' })
     await publishStarted.promise
     const cancelling = manager.cancel(task.id)
-    assert.equal(manager.get(task.id).status, 'cancelled')
+    assert.equal(manager.get(task.id).status, 'downloading')
     gate.resolve()
     const cancelled = await cancelling
     assert.equal(cancelled.status, 'cancelled')
-    assert.deepEqual(await fsp.readFile(final), oldBytes, 'cancel during publish must not destroy the old final')
+    assert.equal(fs.existsSync(final), false, 'the committed download is reclaimed only after its ownership is proven')
     assert.equal(fs.existsSync(part), false, 'cancelled task must not keep its partial')
     assert.deepEqual((await fsp.readdir(path.join(root, 'downloads'))).filter((n) => n.includes('.steward.bak')), [])
     await sleep(100)

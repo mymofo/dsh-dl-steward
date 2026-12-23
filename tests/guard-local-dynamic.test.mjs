@@ -56,7 +56,7 @@ test('guard: computed Node targets stay unexecuted on a plain shell that does no
   }
 })
 
-test('guard: verified loopback Node stays allowed; Python clients are handed to the redirect-safe tool', () => {
+test('guard: verified loopback Node and read-only Python clients stay allowed', () => {
   const commands = [
     `node -e "const id='job-1'; fetch('http://127.0.0.1:8899/api/jobs/' + id).then(r=>r.text())"`,
     `node -e "const base='http://127.0.0.1:8899'; const id='job-1'; const url=base+'/api/jobs/'+id; fetch(url).then(r=>r.text())"`,
@@ -80,9 +80,10 @@ test('guard: verified loopback Node stays allowed; Python clients are handed to 
       assert.equal(result.localOnly, true, command)
       assert.equal(guardToolCall(pwsh(command)), undefined, command)
     } else {
-      assert.equal(result.blocked, true, command + ' -> ' + JSON.stringify(result))
-      assert.equal(result.kind, 'local-http-tool-required', command)
-      assert.equal(guardToolCall(pwsh(command)).info.code, 'STEWARD_LOCAL_HTTP_TOOL_REQUIRED', command)
+      assert.equal(result.blocked, false, command + ' -> ' + JSON.stringify(result))
+      assert.equal(result.localOnly, true, command)
+      assert.equal(result.kind, undefined, command)
+      assert.equal(guardToolCall(pwsh(command)), undefined, command)
     }
   }
 })
@@ -188,7 +189,7 @@ test('guard: a proven local call cannot cover an unaccounted second network exit
   }
 })
 
-test('guard: explicit local-only Node aliases remain allowed; Python requires the native client tool', () => {
+test('guard: explicit local-only Node aliases and read-only Python calls remain allowed', () => {
   for (const command of [
     `node -e "fetch('http://127.0.0.1:8899/a'); fetch('http://127.0.0.1:8899/b/' + id)"`,
     `node -e "const f=fetch; f('http://127.0.0.1:8899/a'); f('http://127.0.0.1:8899/b/' + id)"`,
@@ -199,5 +200,8 @@ test('guard: explicit local-only Node aliases remain allowed; Python requires th
     assert.equal(result.localOnly, true, command)
   }
   const python = `python -c "import requests; requests.get('http://127.0.0.1:8899/a'); requests.get('http://127.0.0.1:8899/b/' + id)"`
-  assert.equal(analyzeCommand(python).kind, 'local-http-tool-required')
+  const result = analyzeCommand(python)
+  assert.equal(result.blocked, false, JSON.stringify(result))
+  assert.equal(result.localOnly, true)
+  assert.equal(guardToolCall(pwsh(python)), undefined)
 })

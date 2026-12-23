@@ -33,6 +33,7 @@ import { formatSpeedReceipt } from './lib/explain.js'
 import { runDoctor, formatDoctor, probeUrl, formatProbe } from './lib/operations.js'
 import { AuditLedger, formatAudit } from './lib/audit-ledger.js'
 import { createLocalHttpTool as createLocalHttpToolImpl } from './lib/local-http.js'
+import { buildGuardReport, GUARD_POSITIONING } from './lib/guard-capabilities.js'
 
 export const name = 'dl-steward'
 export const inject = ['tools', 'systemPrompt', 'webServer']
@@ -470,6 +471,25 @@ function readJsonBody(req, limitBytes = 16 * 1024) {
   })
 }
 
+/**
+ * Observed (not assumed) guard capability report. It is attached to both the
+ * task snapshot and the settings snapshot so the UI can show what the guard is
+ * actually enforcing right now. Shape:
+ *   guard: { positioning, capabilities: [{ id, title, level, available, reason }] }
+ * `level` is one of guaranteed | best-effort | not-guaranteed.
+ */
+function guardReportFor(manager) {
+  try {
+    return buildGuardReport({
+      runtime: manager.guardRuntime || null,
+      degradations: manager.takeoverDegradations || [],
+      preloadPath: PRELOAD_PATH,
+    })
+  } catch (error) {
+    return { positioning: GUARD_POSITIONING + '（能力报告生成失败：' + errorMessage(error) + '）', capabilities: [] }
+  }
+}
+
 function tasksPayload(manager, extra) {
   return Object.assign({
     ok: true,
@@ -477,6 +497,7 @@ function tasksPayload(manager, extra) {
     revision: manager.revision || 0,
     serverTime: Date.now(),
     plugin: manager.pluginInfo || null,
+    guard: guardReportFor(manager),
   }, extra || {})
 }
 
@@ -492,7 +513,17 @@ async function settingsPayload(manager, csrfToken) {
   // untouched (it becomes effective again if GHD is installed later), but show
   // the effective value as off so the UI can render a disabled, grey switch.
   if (ghd.available === true && ghd.installed === false) settings.disableGhd = false
-  return { ok: true, settings, ghd, plugin: manager.pluginInfo || null, csrfToken }
+  return { ok: true, settings, ghd, plugin: manager.pluginInfo || null, guard: guardReportFor(manager), csrfToken }
+}
+
+/** HTTP status for a failed update check, keyed by the structured error code from lib/update-check.js. */
+function updateCheckFailureStatus(error) {
+  const code = error && error.code ? String(error.code) : ''
+  if (code === 'STEWARD_UPDATE_CHECK_TIMEOUT') return 504
+  if (code === 'STEWARD_UPDATE_CHECK_UNAVAILABLE') return 503
+  if (code === 'STEWARD_UPDATE_CHECK_NETWORK' || code === 'STEWARD_UPDATE_CHECK_HTTP' || code === 'STEWARD_UPDATE_CHECK_BAD_RESPONSE' || code === 'STEWARD_UPDATE_CHECK_TOO_LARGE') return 502
+  if (error && Number.isInteger(error.statusCode) && error.statusCode >= 400 && error.statusCode <= 599) return error.statusCode
+  return 500
 }
 
 /** Task-center HTTP API used by client.js. Read-only polling on GET; mutations require same-origin POST. */
@@ -657,8 +688,14 @@ export function createTasksHandler(manager, options = {}) {
         const result = await checker({ currentVersion: PACKAGE_VERSION, repositoryUrl: UPDATE_REPOSITORY_URL })
         sendJson(res, 200, Object.assign({}, result, { install: { status: 'idle', currentVersion: PACKAGE_VERSION, targetVersion: null, error: '' } }))
       } catch (error) {
-        sendJson(res, 200, {
-          ok: false, error: errorMessage(error), errorCode: error && error.code ? error.code : 'STEWARD_UPDATE_CHECK_FAILED',
+        const errorCode = error && error.code ? String(error.code) : 'STEWARD_UPDATE_CHECK_FAILED'
+        // Failures are no longer reported as HTTP 200: a non-2xx status keeps
+        // the local service "online" in the UI (it is a structured upstream
+        // failure, not a transport error) while requestJson rejects with
+        // apiError(), which displays "[errorCode] message".
+        sendJson(res, updateCheckFailureStatus(error), {
+          ok: false, status: 'error', error: errorMessage(error), errorCode,
+          retryable: errorCode !== 'STEWARD_UPDATE_CHECK_UNAVAILABLE',
           currentVersion: PACKAGE_VERSION, repositoryUrl: UPDATE_REPOSITORY_URL,
         })
       }
@@ -744,6 +781,10 @@ function installTakeover(scope, manager) {
   const add = (value) => { if (typeof value === 'function' || (value && typeof value.dispose === 'function')) disposers.push(value) }
   const degradations = []
   manager.takeoverDegradations = degradations
+  // Install-fact flags read by lib/guard-capabilities.js. Only set after the
+  // corresponding registration actually completed without throwing.
+  const runtimeFacts = { hook: null, localHttpTool: false }
+  manager.guardRuntime = runtimeFacts
   const degrade = (feature, error) => {
     const message = errorMessage(error)
     degradations.push({ feature, message })
@@ -764,6 +805,7 @@ function installTakeover(scope, manager) {
       add(scope.tools.register(createDownloadTool(manager, { wakeup })))
       add(scope.tools.register(createTasksTool(manager, { ledger: manager.auditLedger || null })))
       add(scope.tools.register(createLocalHttpToolImpl()))
+      runtimeFacts.localHttpTool = true
     }
   } catch (error) { if (scope.tools && typeof scope.tools.register === 'function') degrade('tools registration', error) }
 
@@ -783,11 +825,13 @@ function installTakeover(scope, manager) {
   try {
     if (scope.tools && typeof scope.tools.guard === 'function') {
       add(scope.tools.guard(guardToolCall))
+      runtimeFacts.hook = 'tools.guard'
     } else if (typeof scope.on === 'function') {
       add(scope.on('tools/pre-execute', (exec) => {
         const decision = guardToolCallDetailed(exec)
         return decision ? { kind: 'deny', reason: decision.reason, info: decision } : undefined
       }, { prepend: true }))
+      runtimeFacts.hook = 'pre-execute'
     }
   } catch (error) { if (scope.tools && typeof scope.tools.guard === 'function') degrade('tool pre-execute guard', error) }
 
@@ -861,4 +905,4 @@ export function apply(ctx) {
 }
 
 export { createStewardSdk, StewardSdk, StewardSdkError } from './lib/sdk.js'
-export const __testing = { createDownloadTool, createTasksTool, createTasksHandler, createLocalHttpTool: createLocalHttpToolImpl, settingsPayload, prepareSubprocessSpec, installSubprocessGuard, makeNodeOptions, PRELOAD_PATH, GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin, readSettings, updateSettings, wrapPluginManager, resolveOpenTarget, openWithDefaultApp, installPluginDownloadBroker, installHostFetchTakeover, installTakeover, AuditLedger }
+export const __testing = { createDownloadTool, createTasksTool, createTasksHandler, createLocalHttpTool: createLocalHttpToolImpl, settingsPayload, tasksPayload, guardReportFor, updateCheckFailureStatus, prepareSubprocessSpec, installSubprocessGuard, makeNodeOptions, PRELOAD_PATH, GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin, readSettings, updateSettings, wrapPluginManager, resolveOpenTarget, openWithDefaultApp, installPluginDownloadBroker, installHostFetchTakeover, installTakeover, AuditLedger }

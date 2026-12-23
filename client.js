@@ -157,10 +157,20 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function timeoutMessageFor(phase) {
+      if (phase === 'update-check') return '检查更新超时：更新服务没有及时响应，请稍后重试'
+      if (phase === 'update-status') return '读取安装状态超时：更新服务没有及时响应，请稍后重试'
+      if (phase === 'update-install') return '发起安装超时：更新服务没有及时响应，请稍后重试'
+      if (phase === 'settings-load') return '读取设置超时：dsh-dl-steward 服务没有响应，请稍后重试'
+      if (phase === 'settings-save') return '保存设置超时：dsh-dl-steward 服务没有响应，请稍后重试'
+      if (phase === 'task-submit') return '提交下载任务超时：dsh-dl-steward 服务没有响应，请稍后重试'
+      return '读取进度超时：dsh-dl-steward 服务没有响应'
+    }
+
     function describeError(error) {
       var text = error && typeof error === 'object' && error.message ? String(error.message) : String(error == null ? '' : error)
       var name = error && typeof error === 'object' && error.name ? String(error.name) : ''
-      if (name === 'AbortError' || name === 'TimeoutError' || /aborted|timed out|timeout/i.test(text)) return '读取进度超时：dsh-dl-steward 服务没有响应'
+      if (name === 'AbortError' || name === 'TimeoutError' || /aborted|timed out|timeout/i.test(text)) return timeoutMessageFor(error && typeof error === 'object' ? error.phase : '')
       if (/Failed to fetch|NetworkError|Load failed|fetch failed/i.test(text)) return '无法连接本地下载服务，请稍后重试'
       var code = error && error.code ? '[' + error.code + '] ' : ''
       var action = error && error.action ? ' · ' + error.action : ''
@@ -187,6 +197,10 @@ window.__ModuleLoader__.load({
       if (body.errorAction) error.action = String(body.errorAction)
       error.retryable = body.retryable === true
       error.httpStatus = result && result.res ? result.res.status : undefined
+      if (body.stage) error.stage = String(body.stage)
+      if (typeof body.currentVersion === 'string') error.currentVersion = body.currentVersion
+      if (typeof body.repositoryUrl === 'string') error.repositoryUrl = body.repositoryUrl
+      if (body.install && typeof body.install === 'object') error.install = body.install
       return error
     }
 
@@ -194,8 +208,94 @@ window.__ModuleLoader__.load({
       return res.json().catch(function () { return null }).then(function (body) { return { res: res, body: body } })
     }
 
+    // Guard status is optional runtime information supplied by the local
+    // service. The UI must never invent runtime state when it is absent.
+    var GUARD_LEVEL_LABELS = { guaranteed: '保证拦截', 'best-effort': '尽力拦截', 'not-guaranteed': '明确不保证' }
+    var GUARD_LEVEL_ORDER = ['guaranteed', 'best-effort', 'not-guaranteed']
+
+    function guardLevelKey(value) {
+      var raw = String(value == null ? '' : value).trim()
+      var key = raw.toLowerCase().replace(/[\s_]+/g, '-')
+      if (GUARD_LEVEL_ORDER.indexOf(key) >= 0) return key
+      if (/不保证|不承诺|未保证|不担保/.test(raw)) return 'not-guaranteed'
+      if (/尽力|尽量|best[- ]?effort/i.test(raw)) return 'best-effort'
+      if (/保证拦截|保证|已保证/.test(raw)) return 'guaranteed'
+      if (/not[- ]?guarant|no[- ]?guarant|non[- ]?guarant|never|unsupported|none/.test(key)) return 'not-guaranteed'
+      if (/best|effort|partial|attempt|fallback/.test(key)) return 'best-effort'
+      if (/guarant|enforce|always/.test(key)) return 'guaranteed'
+      return ''
+    }
+
+    function readGuardObject(source) {
+      if (!source || typeof source !== 'object') return null
+      var guard = source.guard
+      if (Array.isArray(guard)) guard = { capabilities: guard }
+      if (!guard || typeof guard !== 'object') return null
+      if (Array.isArray(guard.capabilities)) return guard
+      if (typeof guard.positioning === 'string' || typeof guard.summary === 'string') return guard
+      return null
+    }
+
+    function extractGuard(body, tasks) {
+      var guard = readGuardObject(body)
+      if (guard) return guard
+      if (body && typeof body === 'object') {
+        guard = readGuardObject(body.snapshot)
+        if (guard) return guard
+      }
+      if (Array.isArray(tasks)) {
+        for (var i = 0; i < tasks.length; i++) {
+          guard = readGuardObject(tasks[i])
+          if (guard) return guard
+        }
+      }
+      return null
+    }
+
+    function normalizeGuardCapabilities(guard) {
+      var list = guard && Array.isArray(guard.capabilities) ? guard.capabilities : []
+      var out = []
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i]
+        if (typeof item === 'string') item = { title: item }
+        if (!item || typeof item !== 'object') continue
+        var level = guardLevelKey(item.level)
+        var available = item.available === true ? true : (item.available === false ? false : null)
+        var title = item.title || item.name || item.label
+        if (!title) continue
+        out.push({
+          key: String(item.id || item.key || ('guard-' + i)),
+          title: String(title),
+          description: typeof item.description === 'string' ? item.description : '',
+          level: level,
+          levelLabel: GUARD_LEVEL_LABELS[level] || '未标注等级',
+          available: available,
+          reason: typeof item.reason === 'string' ? item.reason : '',
+        })
+      }
+      return out
+    }
+
+    // Static, conservative documentation used only when the running service
+    // does not report guard capabilities. These are marked as documentation in
+    // the UI and never presented as enabled runtime capabilities.
+    var STATIC_GUARD_DOCS = [
+      { id: 'command-guard', title: '命令层下载器守卫', level: 'best-effort', description: '按命令特征尽量识别常见命令行下载器与脚本下载，并尝试转交下载管家；可能被别名、自定义参数、包装脚本或未识别的新工具绕过，不保证拦截。' },
+      { id: 'preload-guard', title: '子进程 preload 守卫', level: 'best-effort', description: '只对加载了 preload 的运行时与脚本子进程生效；原生程序、未注入的子进程或用户主动嵌套绕过的场景不保证拦截。' },
+      { id: 'plugin-manager', title: '插件管理器下载代理', level: 'best-effort', description: 'DSH 插件安装/更新时，尽量让主包与传递依赖经过下载管家；不保证覆盖所有包管理器调用或手工安装方式。' },
+      { id: 'desktop-file-save', title: 'DSH Desktop 文件另存为', level: 'best-effort', description: '受支持的远程文件另存场景会尽量交给下载管家引擎；并非所有保存入口都经过这条路径。' },
+      { id: 'ghd-compat', title: 'GHD 兼容插件代理', level: 'best-effort', description: 'DrawAI 等显式通过 ghdDownload 发起请求时会进入任务队列并回报进度；仅覆盖使用该桥接的插件。' },
+      { id: 'host-fetch', title: '宿主 fetch 直链下载', level: 'best-effort', description: '仅在条件命中时尝试接管外网 GET 下载直链；API/JSON、上传请求以及 localhost、127.0.0.1、::1 等本机回环上的只读请求保持原生、不接管，也不保证接管所有外网直链。' },
+      { id: 'uv-toolchain', title: 'uv 工具链下载', level: 'best-effort', description: '识别 uv python install、uv tool install、uvx 等常见入口时尽量转交；uv 的其他分发方式与自行下载行为不保证覆盖。' },
+      { id: 'host-intelligence', title: '主机智能与稳定性门控', level: 'best-effort', description: '内部调度按历史观测调整 Range、连接预算与退避；样本不足或波动较大时只观察不扩容，属于自适应优化，不承诺加速或接管成功。' },
+      { id: 'tail-rebalance', title: '尾段再平衡与有界对冲', level: 'best-effort', description: '调度器尽力缓解慢分片与尾延迟；受主机 Range 支持与校验结果限制，不保证每台主机都提速或完成接管。' },
+      { id: 'source-integrity', title: '来源完整性自动校验', level: 'best-effort', description: '在能取得 npm、PyPI、GitHub Release、HuggingFace LFS 等官方强摘要时会自动校验；无法取得强摘要的来源不保证完成完整性验证。' },
+      { id: 'hot-reload-resume', title: '热重载安全续传', level: 'best-effort', description: '停用插件时尝试把运行中任务写入检查点并在重载后接着下载；进程被强制结束、磁盘异常等场景不保证续传成功。' },
+      { id: 'system-wide', title: '系统级全部下载', level: 'not-guaranteed', description: '下载管家是会话内的辅助下载守卫，不是系统级下载控制器：不承诺接管系统或其他软件的全部下载流量，绕过 DSH 宿主与未加载守卫的原生程序不在保证范围内。' },
+    ]
+
     function useTaskFeed() {
-      var [state, setState] = React.useState({ tasks: [], loaded: false, version: '' })
+      var [state, setState] = React.useState({ tasks: [], loaded: false, version: '', guard: null })
       var [notice, setNotice] = React.useState('')
       // Persistent problem reports: unlike the transient notice flash, these
       // stay visible until dismissed, superseded by a success, or retried.
@@ -271,7 +371,7 @@ window.__ModuleLoader__.load({
               if (seq >= appliedSeq.current) {
                 appliedSeq.current = seq
                 setState(function (prev) {
-                  return { tasks: tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '' }
+                  return { tasks: tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '', guard: extractGuard(result.body, tasks) || prev.guard || null }
                 })
               }
               // A successful poll clears a load problem only; an operation
@@ -338,7 +438,7 @@ window.__ModuleLoader__.load({
               if (seq >= appliedSeq.current) {
                 appliedSeq.current = seq
                 setState(function (prev) {
-                  return { tasks: result.body.tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '' }
+                  return { tasks: result.body.tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '', guard: extractGuard(result.body, result.body.tasks) || prev.guard || null }
                 })
               }
             }
@@ -452,10 +552,13 @@ window.__ModuleLoader__.load({
       var isDanger = model.tone === 'danger'
       var glyph = model.kind === 'clear' ? h(TrashIcon, { size: 17 }) : h(AlertTriangleIcon, { size: 17 })
 
-      return h('div', {
-        className: 'steward-fd-confirm-backdrop steward-fd-confirm ' + themeClass,
-        onMouseDown: function (event) { if (event.target === event.currentTarget) { if (event.preventDefault) event.preventDefault(); props.onCancel() } },
-      },
+      return h(React.Fragment, null,
+        h('style', { key: 'steward-confirm-style' }, confirmCss),
+        h('div', {
+          key: 'steward-confirm-dialog',
+          className: 'steward-fd-confirm-backdrop steward-fd-confirm ' + themeClass,
+          onMouseDown: function (event) { if (event.target === event.currentTarget) { if (event.preventDefault) event.preventDefault(); props.onCancel() } },
+        },
         h('div', {
           ref: cardRef, className: 'steward-fd-confirm-card', role: 'alertdialog', 'aria-modal': 'true',
           'aria-labelledby': 'steward-fd-confirm-title', 'aria-describedby': 'steward-fd-confirm-desc',
@@ -470,6 +573,7 @@ window.__ModuleLoader__.load({
             h('button', { ref: safeRef, type: 'button', className: 'steward-fd-confirm-btn', onClick: props.onCancel }, model.safeLabel || '取消'),
             h('button', { type: 'button', className: 'steward-fd-confirm-btn ' + (isDanger ? 'is-danger' : 'is-primary'), onClick: props.onConfirm }, model.actionLabel || '继续')
           )
+        )
         )
       )
     }
@@ -847,7 +951,28 @@ window.__ModuleLoader__.load({
   .steward-fd-pill .steward-fd-row .steward-fd-size-compact .steward-fd-amount, .steward-fd-pill .steward-fd-row .steward-fd-size-compact .steward-fd-speed{font-size:10.5px;letter-spacing:-.005em}
 }
 
-/* ── compact single-step confirmation dialog: task cancel / clear records ───── */
+    `
+
+    // Confirmation dialog styles live with StewardConfirm itself (not with the
+    // dock stylesheet) so settings-only and dock-only mounts both get them.
+    // The dialog carries its own theme variables and is only mounted while a
+    // confirmation is open, so the rules are never injected twice.
+    var confirmCss = `
+/* ── compact single-step confirmation dialog: shared base ───── */
+.steward-fd-confirm.steward-fd-dark{
+  --steward-text:#e9edfa;--steward-text-2:#bdc8e1;
+  --steward-control-bg:rgba(150,166,205,.055);--steward-control-border:rgba(150,166,205,.18);--steward-control-hover:rgba(150,166,205,.125);
+  --steward-blue:#83b5ff;--steward-blue-soft:rgba(94,158,255,.13);--steward-blue-border:rgba(123,176,255,.32);
+  --steward-amber:#f3bd67;--steward-amber-soft:rgba(243,189,103,.11);--steward-amber-border:rgba(243,189,103,.27);
+  --steward-red:#f68c95;--steward-red-soft:rgba(246,140,149,.10);--steward-red-border:rgba(246,140,149,.26);
+}
+.steward-fd-confirm.steward-fd-light{
+  --steward-text:#20283b;--steward-text-2:#455470;
+  --steward-control-bg:rgba(90,113,162,.05);--steward-control-border:rgba(74,94,140,.17);--steward-control-hover:rgba(90,113,162,.11);
+  --steward-blue:#1d58d4;--steward-blue-soft:rgba(37,99,235,.085);--steward-blue-border:rgba(37,99,235,.22);
+  --steward-amber:#8e5005;--steward-amber-soft:rgba(217,140,38,.105);--steward-amber-border:rgba(190,120,24,.25);
+  --steward-red:#b83242;--steward-red-soft:rgba(210,90,80,.085);--steward-red-border:rgba(210,90,80,.23);
+}
 .steward-fd-confirm-backdrop{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--steward-modal-backdrop);-webkit-backdrop-filter:blur(3px) saturate(.92);backdrop-filter:blur(3px) saturate(.92);animation:steward-confirm-fade .16s ease-out both}
 .steward-fd-confirm{--steward-modal-bg:#ffffff;--steward-modal-border:rgba(66,86,130,.16);--steward-modal-backdrop:rgba(30,42,72,.26);--steward-modal-shadow:0 16px 40px rgba(30,45,85,.2),0 3px 10px rgba(30,45,85,.08),inset 0 1px 0 rgba(255,255,255,.95);--steward-modal-danger-bg:#b83242;--steward-modal-danger-hover:#a02636;--steward-modal-danger-text:#ffffff;font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",ui-sans-serif,system-ui,sans-serif;font-size:12px;line-height:1.45;font-variant-numeric:tabular-nums;color:var(--steward-text)}
 .steward-fd-confirm.steward-fd-dark{--steward-modal-bg:#202536;--steward-modal-border:rgba(170,185,224,.17);--steward-modal-backdrop:rgba(4,7,15,.62);--steward-modal-shadow:0 22px 52px rgba(0,0,0,.55),0 3px 10px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.065);--steward-modal-danger-bg:#f48d99;--steward-modal-danger-hover:#ffa1ab;--steward-modal-danger-text:#2a0d13}
@@ -1806,7 +1931,7 @@ window.__ModuleLoader__.load({
       return out
     }
 
-    function requestJson(url, method, payload) {
+    function requestJson(url, method, payload, phase) {
       var controller = typeof AbortController === 'function' ? new AbortController() : null
       var guard = window.setTimeout(function () { if (controller) { try { controller.abort() } catch (error) { /* ignore */ } } }, 15000)
       var init = { method: method, cache: 'no-store', headers: { Accept: 'application/json', 'x-steward-csrf': csrfToken }, signal: controller ? controller.signal : undefined }
@@ -1821,12 +1946,22 @@ window.__ModuleLoader__.load({
           return result.body
         }, function (error) {
           window.clearTimeout(guard)
+          if (error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+            // The update-check request keeps its historical two-argument call
+            // shape; infer its timeout phase from the fixed endpoint.
+            var timeoutPhase = phase || (url === UPDATE_CHECK_URL ? 'update-check' : '')
+            if (!timeoutPhase) throw error
+            var timeoutError = new Error(timeoutMessageFor(timeoutPhase))
+            timeoutError.name = 'TimeoutError'
+            timeoutError.phase = timeoutPhase
+            throw timeoutError
+          }
           throw error
         })
     }
 
-    function requestSettings(method, payload) {
-      return requestJson(SETTINGS_URL, method, payload)
+    function requestSettings(method, payload, phase) {
+      return requestJson(SETTINGS_URL, method, payload, phase)
     }
 
     function settingsDraft(settings) {
@@ -2138,6 +2273,33 @@ window.__ModuleLoader__.load({
   .steward-fd-chip{height:26px;padding:0 9px;font-size:11px}
   .steward-fd-content{padding:0 14px 10px}
 }
+/* Guard status: runtime-informed levels and documented fallback */
+.steward-fd-guard-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.steward-fd-guard-source{flex:0 0 auto;font-size:11px;line-height:1.45;padding:2px 8px;border-radius:999px;border:1px solid var(--steward-page-border-strong);background:var(--steward-page-footer);color:var(--steward-page-sub);white-space:nowrap}
+.steward-fd-guard-card[data-guard-source="runtime"] .steward-fd-guard-source{border-color:var(--steward-page-ok-border);background:var(--steward-page-ok-soft);color:var(--steward-page-ok-text)}
+.steward-fd-guard-positioning{font-size:12px;line-height:1.6;color:var(--steward-page-sub);margin-bottom:8px}
+.steward-fd-guard-boundary{font-size:11px;line-height:1.55;color:var(--steward-page-muted);margin:-3px 0 8px}
+.steward-fd-guard-note{margin:0 0 8px;padding:8px 10px;border:1px solid var(--steward-page-amber-border);border-radius:8px;background:var(--steward-page-amber-soft);color:var(--steward-page-amber-text);font-size:12px;line-height:1.55}
+.steward-fd-cap-main{min-width:0}
+.steward-fd-guard-reason{margin-top:3px;font-size:11px;line-height:1.5;color:var(--steward-page-muted);overflow-wrap:anywhere}
+.steward-fd-guard-avail{margin-top:3px;font-size:11px;line-height:1.5;font-weight:600;color:var(--steward-page-sub)}
+.steward-fd-cap[data-guard-available="true"] .steward-fd-guard-avail{color:var(--steward-page-ok-text)}
+.steward-fd-cap[data-guard-available="false"] .steward-fd-guard-avail{color:var(--steward-page-muted)}
+.steward-fd-guard-level{background:var(--steward-page-footer);color:var(--steward-page-sub);border-color:var(--steward-page-border-strong)}
+.steward-fd-guard-level[data-level="guaranteed"]{background:var(--steward-page-ok-soft);color:var(--steward-page-ok-text);border-color:var(--steward-page-ok-border)}
+.steward-fd-guard-level[data-level="best-effort"]{background:var(--steward-page-amber-soft);color:var(--steward-page-amber-text);border-color:var(--steward-page-amber-border)}
+.steward-fd-guard-level[data-level="not-guaranteed"]{background:var(--steward-page-err-soft);color:var(--steward-page-red);border-color:var(--steward-page-err-border)}
+/* Update-check error state and explicit retry */
+.steward-fd-nav-foot .steward-fd-update-error{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;min-width:0}
+.steward-fd-nav-foot .steward-fd-update-error .steward-fd-update-msg{padding:0 2px}
+.steward-fd-update-retry{font:inherit;font-size:11px;font-weight:600;line-height:1.4;padding:2px 8px;min-height:22px;border-radius:6px;border:1px solid var(--steward-page-border-strong);background:var(--steward-page-footer);color:var(--steward-page-accent-text);cursor:pointer}
+.steward-fd-update-retry:hover:not(:disabled){border-color:var(--steward-page-accent-border);background:var(--steward-page-accent-soft)}
+.steward-fd-update-retry:disabled{opacity:.5;cursor:not-allowed}
+.steward-fd-page .steward-fd-update-retry:focus-visible{outline:2px solid var(--steward-page-focus);outline-offset:2px}
+@media(max-width:760px){
+  .steward-fd-nav-foot .steward-fd-update-error{position:absolute;right:0;top:calc(100% + 5px);z-index:4;width:max-content;max-width:min(300px,calc(100vw - 20px));padding:6px 8px;border:1px solid var(--steward-page-border-strong);border-radius:7px;background:var(--steward-page-panel);box-shadow:var(--steward-page-shadow)}
+  .steward-fd-nav-foot .steward-fd-update-error .steward-fd-update-msg{position:static;width:auto;max-width:100%;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
+}
 `
 
     function DownloadGlyph(props) {
@@ -2232,6 +2394,9 @@ window.__ModuleLoader__.load({
       // F-06: header online state is driven by real requests, never hard-coded.
       var [serviceStatus, setServiceStatus] = React.useState('checking')
       var [ghdInfo, setGhdInfo] = React.useState({ available: false, installed: null, enabled: null })
+      // Runtime guard status is optional; null means "not reported", which the
+      // link tab renders as static documentation rather than enabled features.
+      var [guardInfo, setGuardInfo] = React.useState(null)
       var [picking, setPicking] = React.useState(false)
       var [sslConfirm, setSslConfirm] = React.useState(false)
       var [urlsText, setUrlsText] = React.useState('')
@@ -2246,6 +2411,11 @@ window.__ModuleLoader__.load({
       var [checkingUpdate, setCheckingUpdate] = React.useState(false)
       var [installingVersion, setInstallingVersion] = React.useState('')
       var installTimerRef = React.useRef(null)
+      // Update-check/install sequencing: a new attempt invalidates older
+      // responses, and a synchronous ref blocks double submits before the
+      // checkingUpdate/installingVersion state has re-rendered.
+      var updateSeqRef = React.useRef(0)
+      var updateBusyRef = React.useRef(false)
       // F-01/F-02: async guards. mountedRef gates every post-await state/timer
       // write; attemptRef invalidates stale load/save responses.
       var mountedRef = React.useRef(true)
@@ -2268,10 +2438,11 @@ window.__ModuleLoader__.load({
         setLoading(true)
         setError('')
         setFieldErrors({})
-        requestSettings('GET').then(function (body) {
+        requestSettings('GET', undefined, 'settings-load').then(function (body) {
           if (!current()) return false
           setServiceStatus('online')
           setGhdInfo(body.ghd || { available: false, installed: null, enabled: null })
+          setGuardInfo(extractGuard(body, body.tasks))
           if (body.plugin && typeof body.plugin.version === 'string') setPluginVersion(body.plugin.version)
           var next = body.settings || {}
           setSettings(next)
@@ -2292,6 +2463,8 @@ window.__ModuleLoader__.load({
         return function () {
           mountedRef.current = false
           attemptRef.current++
+          updateSeqRef.current++
+          updateBusyRef.current = false
           if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
           noticeTimer.current = null
           if (installTimerRef.current) window.clearTimeout(installTimerRef.current)
@@ -2323,7 +2496,10 @@ window.__ModuleLoader__.load({
       function setField(key, value) {
         setError('')
         setNotice('')
-        setFieldErrors(function (prev) { if (!prev[key]) return prev; var next = Object.assign({}, prev); delete next[key]; return next })
+        // Any edit invalidates all previous validation highlights: a stale
+        // error on another field (or a server-side error tied to an earlier
+        // draft) must not survive a change to the form.
+        setFieldErrors(function (prev) { return Object.keys(prev).length ? {} : prev })
         setDraft(function (prev) { var next = Object.assign({}, prev); next[key] = value; return next })
       }
 
@@ -2392,10 +2568,11 @@ window.__ModuleLoader__.load({
         // opt-out; do not turn it into an explicit persisted preference.
         if (ghdInfo && ghdInfo.available === true && ghdInfo.installed === false) delete patch.disableGhd
         var saveAttempt = attemptRef.current
-        requestSettings('POST', { patch: patch }).then(function (body) {
+        requestSettings('POST', { patch: patch }, 'settings-save').then(function (body) {
           if (!mountedRef.current || attemptRef.current !== saveAttempt) return false
           setServiceStatus('online')
           setGhdInfo(body.ghd || { available: false, installed: null, enabled: null })
+          setGuardInfo(extractGuard(body, body.tasks))
           if (body.plugin && typeof body.plugin.version === 'string') setPluginVersion(body.plugin.version)
           var next = body.settings || {}
           setSettings(next)
@@ -2427,30 +2604,91 @@ window.__ModuleLoader__.load({
         setNotice('')
       }
 
+      function updateErrorFromBody(body) {
+        var rawMessage = body && (body.error || body.message) ? String(body.error || body.message) : '检查更新失败，请稍后重试'
+        if (body && body.errorAction) rawMessage += ' · ' + String(body.errorAction)
+        var info = {
+          status: 'error',
+          error: rawMessage,
+        }
+        if (body && typeof body === 'object') {
+          if (body.errorCode) info.errorCode = String(body.errorCode)
+          if (body.errorAction) info.errorAction = String(body.errorAction)
+          if (typeof body.retryable === 'boolean') info.retryable = body.retryable
+          if (body.stage) info.stage = String(body.stage)
+          if (typeof body.currentVersion === 'string') info.currentVersion = body.currentVersion
+          if (typeof body.repositoryUrl === 'string') info.repositoryUrl = body.repositoryUrl
+          if (body.install && typeof body.install === 'object') info.install = body.install
+        }
+        return info
+      }
+
+      function updateErrorFromException(err) {
+        var info = { status: 'error', error: describeError(err) }
+        if (err && typeof err === 'object') {
+          if (err.code) info.errorCode = String(err.code)
+          if (err.action) info.errorAction = String(err.action)
+          if (typeof err.retryable === 'boolean') info.retryable = err.retryable
+          if (err.stage) info.stage = String(err.stage)
+          if (typeof err.httpStatus === 'number') info.httpStatus = err.httpStatus
+          if (typeof err.currentVersion === 'string') info.currentVersion = err.currentVersion
+          if (typeof err.repositoryUrl === 'string') info.repositoryUrl = err.repositoryUrl
+          if (err.install && typeof err.install === 'object') info.install = err.install
+        }
+        return info
+      }
+
       function runUpdateCheck() {
-        if (checkingUpdate || installingVersion) return
+        if (updateBusyRef.current || checkingUpdate || installingVersion) return
+        var seq = ++updateSeqRef.current
+        updateBusyRef.current = true
         setCheckingUpdate(true)
         setUpdateInfo(null)
         requestJson(UPDATE_CHECK_URL, 'GET').then(function (body) {
-          if (!mountedRef.current) return false
+          if (!mountedRef.current || seq !== updateSeqRef.current) return false
+          // The local service answered, so it is reachable even when the
+          // upstream update check itself failed.
           setServiceStatus('online')
-          setUpdateInfo(body)
+          var status = body && typeof body.status === 'string' ? body.status : ''
+          if (!body || body.ok === false || status === 'error' || status === 'failed') {
+            setUpdateInfo(updateErrorFromBody(body))
+            return true
+          }
+          if (status === 'update-available') {
+            if (typeof body.latestVersion !== 'string' || body.latestVersion.trim() === '') {
+              setUpdateInfo({ status: 'error', error: '检查更新失败：更新服务返回了无效的版本信息' })
+              return true
+            }
+            setUpdateInfo(body)
+            return true
+          }
+          if (status === 'up-to-date' || status === 'unpublished' || status === 'installed' || status === 'installing') {
+            setUpdateInfo(body)
+            return true
+          }
+          setUpdateInfo({ status: 'error', error: '检查更新失败：更新服务返回了无法识别的结果' })
           return true
         }).catch(function (err) {
-          if (!mountedRef.current) return
+          if (!mountedRef.current || seq !== updateSeqRef.current) return
           if (isTransportError(err)) setServiceStatus('offline')
           else setServiceStatus('online')
-          setUpdateInfo({ status: 'error', error: describeError(err) })
-        }).then(function () { if (mountedRef.current) setCheckingUpdate(false) })
+          setUpdateInfo(updateErrorFromException(err))
+        }).then(function () {
+          if (!mountedRef.current || seq !== updateSeqRef.current) return
+          updateBusyRef.current = false
+          setCheckingUpdate(false)
+        })
       }
 
       function failUpdateInstall(message, target) {
+        updateBusyRef.current = false
         if (!mountedRef.current) return
         setInstallingVersion('')
         setUpdateInfo({ status: 'error', error: message, latestVersion: target || null })
       }
 
       function finishUpdateInstall(target) {
+        updateBusyRef.current = false
         if (!mountedRef.current) return
         if (installTimerRef.current) window.clearTimeout(installTimerRef.current)
         installTimerRef.current = null
@@ -2475,7 +2713,7 @@ window.__ModuleLoader__.load({
           requestSettings('GET').then(function (body) {
             if (!mountedRef.current) return false
             if (body.plugin && body.plugin.version === target) { finishUpdateInstall(target); return true }
-            return requestJson(UPDATE_STATUS_URL, 'GET').then(function (payload) {
+            return requestJson(UPDATE_STATUS_URL, 'GET', undefined, 'update-status').then(function (payload) {
               if (!mountedRef.current) return false
               var install = payload.install || {}
               if (install.status === 'installed') { finishUpdateInstall(target); return true }
@@ -2493,17 +2731,18 @@ window.__ModuleLoader__.load({
       }
 
       function runUpdateInstall() {
-        if (checkingUpdate || installingVersion || !updateInfo || updateInfo.status !== 'update-available' || !updateInfo.latestVersion) return
+        if (updateBusyRef.current || checkingUpdate || installingVersion || !updateInfo || updateInfo.status !== 'update-available' || !updateInfo.latestVersion) return
         var target = updateInfo.latestVersion
+        updateBusyRef.current = true
         setInstallingVersion(target)
         setUpdateInfo({ status: 'installing', latestVersion: target, releaseUrl: updateInfo.releaseUrl })
-        requestJson(UPDATE_INSTALL_URL, 'POST', { version: target }).then(function (result) {
+        requestJson(UPDATE_INSTALL_URL, 'POST', { version: target }, 'update-install').then(function (result) {
           if (!mountedRef.current) return
           if (result.status === 'installed') { finishUpdateInstall(target); return }
           if (result.status === 'failed') { failUpdateInstall('安装新版本失败：' + (result.error || '未知错误'), target); return }
           pollUpdateInstall(target, Date.now())
         }).catch(function (err) {
-          if (!mountedRef.current) return
+          if (!mountedRef.current) { updateBusyRef.current = false; return }
           failUpdateInstall('安装新版本失败：' + describeError(err), target)
         })
       }
@@ -2566,12 +2805,12 @@ window.__ModuleLoader__.load({
       var tabs = [
         { id: 'general', label: '常规', kind: 'general' },
         { id: 'network', label: '网络与镜像', kind: 'network' },
-        { id: 'link', label: '联动与接管', kind: 'link' },
+        { id: 'link', label: '联动与守卫', kind: 'link' },
       ]
       var tabIntro = {
         general: { title: '常规', sub: '保存位置、下载速度和运行方式，一页配置完成。' },
         network: { title: '网络与镜像', sub: '管理镜像线路、自动选线与 HTTPS 证书校验。' },
-        link: { title: '联动与接管', sub: '设置与 GHD 的协作方式，了解下载管家的接管范围与边界。' },
+        link: { title: '联动与守卫', sub: '设置与 GHD 的协作方式，查看下载管家作为辅助守卫的能力等级与边界。' },
       }[tab] || { title: '常规', sub: '配置下载管家。' }
 
       var presetDefs = [
@@ -2736,32 +2975,54 @@ window.__ModuleLoader__.load({
         var ghdToggleHint = ghdMissing
           ? '未检测到 dsh-ghd-freedownload：此开关固定关闭并置灰，无需停用其他插件。安装 dsh-ghd-freedownload 并重载下载管家后，这里会默认开启。'
           : ghdInstalled
-            ? '检测到已安装 dsh-ghd-freedownload（当前' + (ghdInfo.enabled ? '已启用' : '已停用') + '）：此开关默认开启，下载管家启动后会自动停用 GHD，避免两套下载器同时接管 DSH。关闭后可与 GHD 共存（重启下载管家或刷新后生效）。'
+            ? '检测到已安装 dsh-ghd-freedownload（当前' + (ghdInfo.enabled ? '已启用' : '已停用') + '）：此开关默认开启，下载管家启动后会自动停用 GHD，避免两套下载器同时争抢 DSH 的下载请求。关闭后可与 GHD 共存（重启下载管家或刷新后生效）。'
             : '暂时无法读取插件列表，无法确认是否安装 dsh-ghd-freedownload；当前保留已有设置。加载完成后会按实际安装状态显示。'
-        var caps = [
-          { name: '命令层强制接管', desc: '拦截常见命令行下载器、脚本下载与链接探测', state: '已启用' },
-          { name: '子进程 preload 守卫', desc: '覆盖常见运行时与脚本子进程的网络调用', state: '已启用' },
-          { name: '插件管理器接管', desc: 'DSH 插件安装/更新时主包与传递依赖优先经过下载管家', state: '已启用' },
-          { name: 'DSH Desktop 文件保存', desc: '远程文件另存为自动走下载管家的下载引擎', state: '已启用' },
-          { name: 'GHD 兼容插件代理', desc: 'DrawAI 等通过 ghdDownload 请求外部工具时进入任务队列并回报进度', state: '已接入' },
-          { name: '宿主 fetch 直链接管', desc: '仅接管外网 GET 直链；API/JSON、上传与回环请求保持原生', state: '已接入' },
-          { name: 'uv 工具链下载', desc: '接管 uv python install / uv tool install / uvx 等入口', state: '已接管' },
-          { name: '主机智能与稳定性门控', desc: '跨任务记忆 Range、连接预算与 429 冷却；样本抖动大时只观察不扩容', state: '已启用' },
-          { name: '尾段再平衡与有界对冲', desc: '空闲连接接管慢分片；投机尾段完整返回并校验通过后才原子接管', state: '已启用' },
-          { name: '来源完整性自动校验', desc: '自动采用 npm / PyPI / GitHub Release / HuggingFace LFS 的强摘要并回执', state: '已启用' },
-          { name: '热重载安全续传', desc: '停用时将运行任务落盘检查点，重载后自动接着下载而不是回到暂停', state: '已启用' },
-        ]
+        // Guard capabilities come from the running local service when it
+        // reports them. Without that runtime report the list below is only
+        // static documentation, never presented as enabled/takeover state.
+        var runtimeCaps = guardInfo ? normalizeGuardCapabilities(guardInfo) : []
+        var hasRuntimeGuard = Boolean(guardInfo && runtimeCaps.length > 0)
+        var guardSource = hasRuntimeGuard ? 'runtime' : 'static'
+        var caps = hasRuntimeGuard ? runtimeCaps : STATIC_GUARD_DOCS.map(function (item) {
+          var level = guardLevelKey(item.level)
+          return {
+            key: item.id,
+            title: item.title,
+            description: item.description,
+            level: level,
+            levelLabel: GUARD_LEVEL_LABELS[level] || '未标注等级',
+            available: null,
+            reason: '',
+          }
+        })
+        var reportedPositioning = guardInfo && typeof guardInfo.positioning === 'string' && guardInfo.positioning.trim()
+          ? guardInfo.positioning.trim()
+          : (guardInfo && typeof guardInfo.summary === 'string' && guardInfo.summary.trim() ? guardInfo.summary.trim() : '')
+        var guardPositioning = reportedPositioning || '下载管家是会话内的辅助下载守卫，不是系统级下载控制器：尽量把可识别的下载请求转交到任务队列，但不保证接管所有下载。本机回环（localhost / 127.0.0.1 / ::1）上的只读请求保持原生、不接管；未加载守卫的原生程序与绕过方式不在保证范围内。'
         return h('div', null,
           h('div', { className: 'steward-fd-card' },
             h(StewardSwitch, { id: 'steward-setting-disableGhd', label: '启动时自动停用 GHD 下载插件', hint: ghdToggleHint, checked: ghdMissing ? false : draft.disableGhd !== false, disabled: ghdToggleDisabled, onChange: function (v) { setField('disableGhd', v) } })
           ),
-          h('div', { className: 'steward-fd-card' },
-            h('div', { className: 'steward-fd-card-title', style: { marginBottom: 4 } }, '接管能力'),
+          h('div', { className: 'steward-fd-card steward-fd-guard-card', 'data-guard-source': guardSource },
+            h('div', { className: 'steward-fd-guard-head' },
+              h('div', { className: 'steward-fd-card-title' }, '辅助守卫能力'),
+              h('span', { className: 'steward-fd-guard-source' }, hasRuntimeGuard ? '运行时上报' : '静态文档说明（非实时）')
+            ),
+            h('div', { className: 'steward-fd-guard-positioning' }, guardPositioning),
+            h('div', { className: 'steward-fd-guard-boundary' }, '边界说明：下载管家是会话内的辅助下载守卫，不承诺接管全部下载；本机回环（localhost / 127.0.0.1 / ::1）上的只读请求保持原生、不接管。'),
+            !hasRuntimeGuard ? h('div', { className: 'steward-fd-guard-note', role: 'note' }, '本地服务暂未上报运行时守卫状态：以下内容仅为静态文档说明，不代表当前已启用或已接管，实际生效情况以运行时上报为准。') : null,
             h('div', { className: 'steward-fd-cap-list' },
               caps.map(function (cap) {
-                return h('div', { key: cap.name, className: 'steward-fd-cap' },
-                  h('div', null, h('div', { className: 'steward-fd-cap-name' }, cap.name), h('div', { className: 'steward-fd-hint' }, cap.desc)),
-                  h('span', { className: 'steward-fd-badge' }, cap.state)
+                var levelKey = cap.level || 'unknown'
+                var availableKey = cap.available === true ? 'true' : (cap.available === false ? 'false' : 'unknown')
+                return h('div', { key: cap.key, className: 'steward-fd-cap', 'data-guard-level': levelKey, 'data-guard-available': availableKey },
+                  h('div', { className: 'steward-fd-cap-main' },
+                    h('div', { className: 'steward-fd-cap-name' }, cap.title),
+                    h('div', { className: 'steward-fd-hint' }, cap.description),
+                    cap.reason ? h('div', { className: 'steward-fd-guard-reason' }, '原因：' + cap.reason) : null,
+                    hasRuntimeGuard ? h('div', { className: 'steward-fd-guard-avail' }, '当前状态：' + (cap.available === true ? '已生效' : (cap.available === false ? '未生效' : '未提供'))) : null
+                  ),
+                  h('span', { className: 'steward-fd-badge steward-fd-guard-level', 'data-level': levelKey }, (hasRuntimeGuard ? '' : '文档说明 · ') + cap.levelLabel)
                 )
               })
             )
@@ -2779,15 +3040,18 @@ window.__ModuleLoader__.load({
       var updateMessage = null
       if (updateInfo) {
         if (updateInfo.status === 'update-available' && updateInfo.latestVersion) {
-          updateMessage = h('div', { className: 'steward-fd-update-msg is-update', role: 'status' }, '发现新版本 v' + updateInfo.latestVersion)
+          updateMessage = h('div', { className: 'steward-fd-update-msg is-update', role: 'status', 'data-update-state': 'update-available' }, '发现新版本 v' + updateInfo.latestVersion)
         } else if (updateInfo.status === 'installing') {
-          updateMessage = h('div', { className: 'steward-fd-update-msg is-update', role: 'status' }, '正在下载并安装 v' + (installingVersion || updateInfo.latestVersion || '') + '，请稍候…')
+          updateMessage = h('div', { className: 'steward-fd-update-msg is-update', role: 'status', 'data-update-state': 'installing' }, '正在下载并安装 v' + (installingVersion || updateInfo.latestVersion || '') + '，请稍候…')
         } else if (updateInfo.status === 'installed') {
-          updateMessage = h('div', { className: 'steward-fd-update-msg is-ok', role: 'status' }, '新版本 v' + updateInfo.latestVersion + ' 安装完成，正在刷新界面…')
+          updateMessage = h('div', { className: 'steward-fd-update-msg is-ok', role: 'status', 'data-update-state': 'installed' }, '新版本 v' + updateInfo.latestVersion + ' 安装完成，正在刷新界面…')
         } else if (updateInfo.status === 'unpublished') {
-          updateMessage = h('div', { className: 'steward-fd-update-msg', title: updateInfo.message || '', role: 'status' }, '暂未发现已发布版本')
+          updateMessage = h('div', { className: 'steward-fd-update-msg', title: updateInfo.message || '', role: 'status', 'data-update-state': 'unpublished' }, '暂未发现已发布版本')
         } else if (updateInfo.status === 'error') {
-          updateMessage = h('div', { className: 'steward-fd-update-msg is-error', role: 'alert' }, updateInfo.error || '检查更新失败，请稍后重试')
+          updateMessage = h('div', { className: 'steward-fd-update-error', 'data-update-state': 'error', 'data-update-error-code': updateInfo.errorCode || undefined },
+            h('div', { className: 'steward-fd-update-msg is-error', role: 'alert' }, updateInfo.error || '检查更新失败，请稍后重试'),
+            h('button', { type: 'button', className: 'steward-fd-update-retry', 'data-action': 'update-retry', disabled: checkingUpdate || Boolean(installingVersion), title: updateInfo.reason || updateInfo.errorAction || undefined, onClick: runUpdateCheck }, '重试检查')
+          )
         }
       }
       var updateAvailable = Boolean(updateInfo && updateInfo.status === 'update-available' && updateInfo.latestVersion)
@@ -2941,6 +3205,11 @@ window.__ModuleLoader__.load({
       SettingsPage: SettingsPage,
       StewardSwitch: StewardSwitch,
       settingsCss: settingsCss,
+      confirmCss: confirmCss,
+      extractGuard: extractGuard,
+      normalizeGuardCapabilities: normalizeGuardCapabilities,
+      STATIC_GUARD_DOCS: STATIC_GUARD_DOCS,
+      GUARD_LEVEL_LABELS: GUARD_LEVEL_LABELS,
     }
     return plugin
   },

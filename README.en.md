@@ -8,7 +8,7 @@
 
 **An HTTP(S) download control plane for DeepSeek Harness agents.** Hand links to `steward_download`; the steward handles multi-connection transfers, resume, mirror selection, integrity checks and task management, with progress right beside the conversation.
 
-Requirements: DSH `0.3.x` · Node.js ≥ 20 · current version `0.4.5` · MIT
+Requirements: DSH `0.3.x` · Node.js ≥ 20 · current version `0.4.6` · MIT
 
 ## Interface
 
@@ -26,7 +26,7 @@ Requirements: DSH `0.3.x` · Node.js ≥ 20 · current version `0.4.5` · MIT
 - **Mirrors and signed URLs**: configurable HuggingFace and GitHub Release/Raw mirrors. Expired signed URLs are re-resolved while preserving Range progress.
 - **Task centre**: search and status filters, overall progress ring, file/folder/origin actions, record management, redacted diagnostics, orphan-part scanning and cleanup. Actions reflect the actual disk state of completed files, retained partials and removed files: available Open / Folder actions stay enabled, while unavailable ones are greyed out with a reason. Available in light or dark appearance.
 - **Extensible**: download takeover, plugin-manager bridge, GHD-compatible broker, host `fetch` and subprocess preload. Other plugins can reuse the engine through `ctx.stewardDownloadSdk.bind('my-plugin')` or `dsh-dl-steward/sdk`.
-- **Local API queries**: `steward_local_http` gives agents a read-only GET channel restricted to textual APIs on `127.0.0.1`, `localhost`, or `::1`. It accepts no request body, writes no files, and refuses redirects that leave loopback or downgrade HTTPS. It neither replaces `steward_download` nor relaxes remote-download restrictions.
+- **Local links stay readable**: `127.0.0.1`, `localhost`, and `::1` name local services, not remote file downloads. Plain read-only curl / PowerShell / Python / Node GET/HEAD commands that can be statically proven local are allowed directly; dynamically constructed local reads can be allowed by the preload-protected DSH Node worker at the actual connection target. `steward_local_http` remains a narrower read-only text fallback: it neither handles file downloads nor relaxes remote-download restrictions.
 
 > Background tasks do not interrupt the conversation by default. Only an explicit `wake:true` notifies an idle calling agent once on completion, failure or source-needed status.
 
@@ -35,7 +35,7 @@ Requirements: DSH `0.3.x` · Node.js ≥ 20 · current version `0.4.5` · MIT
 From npm (or search for `dsh-dl-steward` in the plugin marketplace / DSH plugin manager):
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.4.5
+dsh plugin --profile desktop add dsh-dl-steward@0.4.6
 ```
 
 Restart DSH once if the entry does not appear after first install or upgrade. For development, link a clone with `dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward`.
@@ -60,13 +60,20 @@ Give the agent a download link in chat, or ask it to call `steward_download` dir
 | `steward_tasks` | `summary` / `list` / `get` / `wait` / `pause` / `resume` / `cancel` / `remove` / `diagnostics` / `doctor` / `probe` / `audit` / `orphans` / `cleanup_orphans` / `events` / `orphan_policy`. |
 | `steward_local_http` | Read-only `GET` against textual HTTP(S) APIs on loopback. Takes `url` plus optional `headers` / `timeoutMs` / `maxBytes`; refuses binaries, attachments, compressed responses, embedded credentials, and redirects outside loopback. |
 
-Ordinary web pages remain readable through `web_fetch`. Explicit plain-text GitHub Raw documents, source and config files may also be read directly; binaries, archives, executables, models, media, fonts, office files and unknown formats go through the download steward.
+Ordinary web pages remain readable through `web_fetch`. Explicit plain-text GitHub Raw documents, source and config files may also be read directly. Responses verified to be file downloads, explicit binary/archive/model direct links and remote download commands still go through the download steward. Loopback pages, APIs and test links are local reads, not remote downloads; local scripts that upload, write files, use non-GET/HEAD methods or reach non-loopback addresses remain subject to the corresponding rules.
 
 ## Safety and scope
 
-- Public HTTP(S) only. Private, loopback and restricted targets and unsafe redirects are rejected; destinations must stay inside authorized roots.
-- The command guard and subprocess preload intercept common bypasses, but **this is not a guarantee over arbitrary plugin code**: direct `node:http(s)`, pre-cached `fetch`, native downloaders, or `child_process` bypassing the DSH subprocess service may not be intercepted. In-process policy is not a replacement for OS-level network sandboxing.
-- Scripts statically proven to reach only loopback remain allowed. Loopback attempts from terminals through `curl`, `Invoke-RestMethod`, `requests`, `uvx`, and similar clients receive a neutral hint to use `steward_local_http`; they are not executed, not labelled downloads, and never silently fall back to remote downloading. Unproven targets are not executed.
+The steward is an **assistive download guard, not an OS-wide network sandbox**. Settings and the task API report capabilities observed in the running installation, and the UI uses three honest levels:
+
+| Boundary | Typical case | Behaviour |
+| --- | --- | --- |
+| **Guaranteed interception** (only when the relevant hook is installed and observed active) | Registered DSH remote-download tool calls; clear remote file direct links; non-loopback network access from a preload-protected Node worker | Hand off to `steward_download` or reject that remote request. Ordinary reads of loopback services do not take this interception path. |
+| **Best effort** | Detecting download commands/targets in shell or scripts; statically proving local-only reads through varied syntax; dynamically assembled requests at runtime | Proven local reads are allowed; proven remote downloads are intercepted; uncertain cases are not misrepresented as blocked and receive tool-appropriate guidance to `steward_download` or `steward_local_http`. |
+| **Not guaranteed** | Terminals, browsers or desktop applications outside DSH; native addons and non-Node runtimes; arbitrary plugin code using cached or lower-level network APIs; `child_process` bypassing the DSH subprocess service; system-level calls | In-process hooks cannot see or constrain them. Use OS accounts/sandboxes or a network firewall when a hard boundary is required. |
+
+- The downloader itself still **downloads only public HTTP(S) files into authorized directories**. Rejecting private, loopback and unsafe redirects is an outbound safety rule for downloads, separate from allowing agents to read services already running locally.
+- Loopback read allowance is narrow: ordinary GET/HEAD only. It cannot be used to smuggle uploads, disk writes, proxy access to remote hosts or non-read-only methods. `steward_local_http` reads text only, writes no files, sends no user credentials and refuses binaries, attachments, compressed responses, redirects leaving loopback and HTTPS downgrades.
 - Built for ordinary HTTP(S) files, not BitTorrent, HLS sniffing or stream recording.
 
 ## Development
@@ -75,11 +82,10 @@ Ordinary web pages remain readable through `web_fetch`. Explicit plain-text GitH
 node --check index.js
 node --check client.js
 npm test
-node benchmarks/download-benchmark.mjs --runs=3 --size-mb=8
 ```
 
-The npm package ships only the runtime files, icons and docs listed in `package.json#files`. Tests and benchmarks are local verification; real-world speed varies by route, time and origin.
+`npm test` runs in the source repository (tests are not shipped in the npm package; inside an installed npm package it exits with a clear error rather than reporting zero passing tests). The npm package ships only the runtime files, icons and docs listed in `package.json#files`; real-world speed varies by route, time and origin.
 
 ## Docs
 
-[简体中文 README](README.md) · [Changelog](CHANGELOG.md) · [Release checklist](RELEASING.md) · [MIT License](LICENSE)
+[简体中文 README](README.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)

@@ -4,7 +4,7 @@ import { analyzeCommand, guardToolCall, guardToolCallDetailed } from '../lib/pol
 
 const pwsh = (command) => ({ name: 'pwsh', arguments: { command } })
 
-test('guard: terminal HTTP clients are handed to steward_local_http; static Node fetch stays allowed', () => {
+test('guard: read-only terminal loopback HTTP clients stay allowed; static Node fetch stays allowed', () => {
   const commands = [
     `$root='D:\\AI\\Deepseek\\work\\test\\github-accelerator-rs\\smoke-data2';
 $token=(Get-Content "$root\\runtime\\web-token.txt" -Raw).Trim(); $h=@{'X-GHA-Token'=$token}; $s=Invoke-RestMethod -Uri 'http://127.0.0.1:17891/api/status' -Headers $h -TimeoutSec 20; $s | ConvertTo-Json -Depth 6 -Compress | Select-Object -First 1; Write-Output '---UTF8 log---'; [System.IO.File]::ReadAllText("$root\\runtime\\app.log",[System.Text.Encoding]::UTF8)`,
@@ -14,18 +14,10 @@ $token=(Get-Content "$root\\runtime\\web-token.txt" -Raw).Trim(); $h=@{'X-GHA-To
   ]
   for (const command of commands) {
     const result = analyzeCommand(command)
-    assert.equal(result.blocked, true, command + ' -> ' + JSON.stringify(result))
-    assert.equal(result.kind, 'local-http-tool-required')
-    assert.equal(result.localOnly, undefined)
-    const denial = guardToolCall(pwsh(command))
-    assert.ok(denial)
-    assert.equal(denial.info.code, 'STEWARD_LOCAL_HTTP_TOOL_REQUIRED')
-    assert.match(denial.reason, /steward_local_http/)
-    assert.match(denial.reason, /本次未执行/)
-    assert.doesNotMatch(denial.reason, /下载命令|下载管家|已由下载/)
-    const detailed = guardToolCallDetailed(pwsh(command))
-    assert.equal(detailed.kind, 'local-http-tool-required')
-    assert.deepEqual(detailed.handoff, { tool: 'steward_local_http', arguments: {} })
+    assert.equal(result.blocked, false, command + ' -> ' + JSON.stringify(result))
+    assert.equal(result.localOnly, true, command)
+    assert.equal(result.kind, undefined, command)
+    assert.equal(guardToolCall(pwsh(command)), undefined, command)
   }
   const native = `node -e "fetch('http://127.0.0.1:8899/status').then(r=>r.text())"`
   assert.equal(analyzeCommand(native).blocked, false)
@@ -71,4 +63,39 @@ test('guard: local status calls do not mask a second remote request, proxy-downl
   assert.match(denial.reason, /ghd add\/probe 绕过下载管家/)
   assert.match(denial.reason, /steward_download/)
   assert.equal(denial.reason.includes('example.org'), false)
+})
+
+test('guard: local loopback CLI mutations and downloads stay blocked as local-http-tool-required', () => {
+  const commands = [
+    `curl -sS -X POST http://127.0.0.1:3000/api`,
+    `curl -sS -X PUT http://127.0.0.1:3000/api`,
+    `curl -sS -X DELETE http://127.0.0.1:3000/api`,
+    `curl -sS -XPOST http://127.0.0.1:3000/api`,
+    `curl -sS -X POST -d 'a=1' http://127.0.0.1:3000/api`,
+    `curl -sS -o out.bin http://localhost:3000/api`,
+    `curl -sS http://localhost:3000/api > out.bin`,
+    `Invoke-WebRequest -Uri 'http://127.0.0.1:3000/api' -Method POST`,
+    `Invoke-RestMethod -Uri 'http://127.0.0.1:3000/api' -Method DELETE`,
+    `Invoke-WebRequest -Uri 'http://127.0.0.1:3000/api' -OutFile out.bin`,
+    `$r = Invoke-RestMethod -Uri 'http://127.0.0.1:3000/api'; $r | Out-File out.json`,
+    `$r = Invoke-RestMethod -Uri 'http://127.0.0.1:3000/api'; Set-Content out.json $r`,
+  ]
+  for (const command of commands) {
+    const result = analyzeCommand(command)
+    assert.equal(result.blocked, true, command + ' -> ' + JSON.stringify(result))
+    assert.equal(result.localOnly, undefined, command)
+    const denial = guardToolCall(pwsh(command))
+    assert.ok(denial, command)
+    assert.doesNotMatch(denial.reason, /会原样交给下载管家/, command)
+  }
+  for (const command of [
+    `curl -sS -X GET http://127.0.0.1:3000/api`,
+    `curl -sS -X get http://localhost:3000/api`,
+    `curl -sS -I http://[::1]:3000/api`,
+    `curl -sS --head http://127.0.0.1:3000/api`,
+  ]) {
+    const result = analyzeCommand(command)
+    assert.equal(result.blocked, false, command + ' -> ' + JSON.stringify(result))
+    assert.equal(result.localOnly, true, command)
+  }
 })
