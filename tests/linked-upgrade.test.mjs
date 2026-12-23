@@ -100,6 +100,24 @@ test('online upgrade replaces a link: package and its stale lock resolution even
   assert.deepEqual(backupFiles(profile), [])
 })
 
+test('online upgrade also repairs a half-upgraded profile whose manifest is already a tarball while the installed package and locks still point at the old link', async (t) => {
+  const profile = makeProfile(t)
+  const manifest = JSON.parse(fs.readFileSync(profile.manifestPath, 'utf8'))
+  manifest.dependencies[PACKAGE] = 'file:' + path.join(profile.base, 'cache', PACKAGE + '-0.4.6.tgz').replace(/\\/g, '/')
+  fs.writeFileSync(profile.manifestPath, JSON.stringify(manifest))
+  const { pm, calls } = installScope(t, profile, null, 'pnpm-bug')
+  const result = await pm.installBundle(PACKAGE + '@0.4.6')
+  assert.equal(result.version, '0.4.6')
+  assert.equal(result.stewardTakeover.linkedUpgradeRepaired, true)
+  assert.equal(result.stewardTakeover.installedVersion, '0.4.6')
+  assert.equal(calls.length, 1)
+  assert.equal(fs.lstatSync(profile.packageDir).isSymbolicLink(), false)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(profile.packageDir, 'package.json'), 'utf8')).version, '0.4.6')
+  assert.equal(fs.readFileSync(profile.locks[0], 'utf8'), 'new-root\n')
+  assert.equal(fs.readFileSync(profile.locks[1], 'utf8'), 'new-modules\n')
+  assert.deepEqual(backupFiles(profile), [])
+})
+
 test('linked upgrade restores both original lockfiles when the installer fails', async (t) => {
   const profile = makeProfile(t)
   const { pm } = installScope(t, profile, null, 'fail')
