@@ -2,6 +2,13 @@
 
 All notable changes to `dsh-dl-steward`. This file is kept concise; older detailed notes are available in the repository history.
 
+## 0.4.10 — 2026-12-28
+
+### Compatibility
+- **DSH 0.4.x**：`engines.dsh` 从 `>=0.3.0-rc.1 <0.4.0` 扩展为 `>=0.3.0-rc.1 <0.5.0-0`，保留原兼容下限，覆盖 `0.4.0-rc.1`、整个 `0.4.x` 与正式版 `0.4.0`，不包含 `0.5.x`。运行时逻辑不变。
+- **下载接管分工**：继续由下载管家接管下载，GHD 进度插件保持可由 `disableGhd` 自动停用，不让两套工具和守卫同时抢占。
+- **验证**：在 DSH `0.4.0-rc.1` 中核对插件加载、工具注册与本地接管状态，并补发布声明一致性回归；中英文 README 的安装版本同步。
+
 ## 0.4.9 — 2026-12-23
 
 ### Fixed
