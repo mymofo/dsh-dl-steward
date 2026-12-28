@@ -8,7 +8,7 @@
 
 **An HTTP(S) download control plane for DeepSeek Harness agents.** Hand links to `steward_download`; the steward handles multi-connection transfers, resume, mirror selection, integrity checks and task management, with progress right beside the conversation.
 
-Requirements: DSH `0.3.x–0.4.x` · Node.js ≥ 20 · current version `0.4.10` · MIT
+Requirements: DSH `0.3.x–0.4.x` · Node.js ≥ 20 · current version `0.4.11` · MIT
 
 ## Interface
 
@@ -35,7 +35,7 @@ Requirements: DSH `0.3.x–0.4.x` · Node.js ≥ 20 · current version `0.4.10` 
 From npm (or search for `dsh-dl-steward` in the plugin marketplace / DSH plugin manager):
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.4.10
+dsh plugin --profile desktop add dsh-dl-steward@0.4.11
 ```
 
 Restart DSH once if the entry does not appear after first install or upgrade. For development, link a clone with `dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward`.

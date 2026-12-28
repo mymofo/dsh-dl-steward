@@ -2,6 +2,15 @@
 
 All notable changes to `dsh-dl-steward`. This file is kept concise; older detailed notes are available in the repository history.
 
+## 0.4.11 — 2026-12-29
+
+### Fixed
+- **宿主 `fetch` 不再仅凭 `.so` 等后缀把 API 响应注册成下载。** 对 `.so`、`.bin`、`.dat` 等无法单凭后缀确认的候选，以及仅凭下载样式路径或查询参数匹配的地址，先检查真实响应；JSON、XML、`+json`、`+xml` 和未标明的 UTF-8 结构化文本（例如误标为 `application/octet-stream` 的旧弹幕 XML）直接原样交给调用方，不创建任务。失败响应同样保持原生返回。
+- 真实 ELF 等二进制 `.so` 和带 `Content-Disposition: attachment` 的导出文件仍由下载管家接管；明确压缩包/安装包等后缀的既有直链接管路径不变，仍只发一次二进制请求。
+
+### Verification
+- 新增真实本机 HTTP 回归：`/x/v1/dm/list.so?oid=…` 的 XML、误标为八位流的 XML、JSON、Atom XML、JSON 404 均原生读取且任务列表为空；真实二进制 `.so` 与附件导出被接管并校验内容。宿主接管测试额外覆盖取消正在下载的任务、恢复原始 fetch 和重复安装。全量 Node 回归 **345 项：343 通过、2 项环境性跳过、0 失败**。
+
 ## 0.4.10 — 2026-12-28
 
 ### Compatibility
