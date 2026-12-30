@@ -1026,6 +1026,23 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-used-badge{position:absolute;left:4px;top:50%;z-index:2;display:inline-flex;align-items:center;height:14px;padding:0 5px;border-radius:4px;border:1px solid var(--steward-blue-border);background:var(--steward-bg);color:var(--steward-blue);font-size:9px;font-weight:600;line-height:1;white-space:nowrap;pointer-events:none;transform:translateY(-50%)}
 .steward-fd-pill .steward-fd-used-badge[data-usage="cleaned"]{border-color:var(--steward-control-border);color:var(--steward-muted)}
 .steward-fd-pill .steward-fd-row .steward-fd-file-name.has-usage{padding-left:43px;padding-right:4px}
+
+/* ── UI Redesign 2026-12-31 ── */
+.steward-fd-pill.steward-fd-light{background:#ffffff;border-color:rgba(15,23,42,.09);--steward-shadow-pill:0 1px 2px rgba(15,23,42,.04),0 8px 24px -8px rgba(30,41,59,.12),0 24px 48px -24px rgba(30,41,59,.10);--steward-bg:#ffffff;--steward-border:rgba(15,23,42,.09);--steward-line:rgba(15,23,42,.065);--steward-head-bg:#f4f6fb;--steward-row-hover:rgba(99,102,241,.055)}
+.steward-fd-pill.steward-fd-dark{background:#141a27;border-color:rgba(148,163,184,.14);--steward-shadow-pill:0 1px 2px rgba(0,0,0,.32),0 10px 28px -10px rgba(0,0,0,.48),0 24px 56px -24px rgba(0,0,0,.40);--steward-bg:#141a27;--steward-border:rgba(148,163,184,.14);--steward-line:rgba(148,163,184,.09);--steward-head-bg:#1b2231;--steward-row-hover:rgba(129,140,248,.085)}
+.steward-fd-pill .steward-fd-row{background-color:transparent;background-image:none;border-bottom:1px solid var(--steward-line);transition:background-color .16s ease,opacity .16s ease}
+.steward-fd-pill .steward-fd-row-wrap:last-child .steward-fd-row{border-bottom-color:transparent}
+.steward-fd-pill .steward-fd-row:hover,.steward-fd-pill .steward-fd-row[aria-expanded="true"]{background-color:var(--steward-row-hover);background-image:none}
+.steward-fd-pill .steward-fd-row[data-status="completed"],.steward-fd-pill .steward-fd-row:has(.steward-fd-status[data-status="completed"]),.steward-fd-pill .steward-fd-row:has(.steward-fd-file-fill[data-status="completed"]){opacity:.78}
+.steward-fd-pill .steward-fd-row[data-status="completed"]:hover,.steward-fd-pill .steward-fd-row:hover:has(.steward-fd-status[data-status="completed"]),.steward-fd-pill .steward-fd-row:hover:has(.steward-fd-file-fill[data-status="completed"]){opacity:1}
+.steward-fd-pill .steward-fd-amount,.steward-fd-pill .steward-fd-speed,.steward-fd-pill .steward-fd-eta,.steward-fd-pill .steward-fd-pct,.steward-fd-pill .steward-fd-stat{font-variant-numeric:tabular-nums}
+.steward-fd-pill .steward-fd-cols{background-color:var(--steward-head-bg);color:var(--steward-muted);border-bottom:1px solid var(--steward-line)}
+.steward-fd-pill .steward-fd-filter{transition:background-color .15s ease,color .15s ease,border-color .15s ease}
+.steward-fd-pill .steward-fd-filter[data-active="true"]{background:rgba(99,102,241,.09);border-color:rgba(99,102,241,.20);color:#3730a3;font-weight:600}
+.steward-fd-pill.steward-fd-dark .steward-fd-filter[data-active="true"]{background:rgba(129,140,248,.13);border-color:rgba(129,140,248,.26);color:#c7d2fe}
+.steward-fd-pill .steward-fd-filter[data-active="true"] .steward-fd-filter-count{background:rgba(99,102,241,.12);color:inherit}
+.steward-fd-pill .steward-fd-filter:focus-visible{outline:2px solid rgba(99,102,241,.5);outline-offset:1px}
+@media (prefers-reduced-motion:reduce){.steward-fd-pill .steward-fd-row,.steward-fd-pill .steward-fd-filter{transition:none!important}}
     `
 
     // Confirmation dialog styles live with StewardConfirm itself (not with the
@@ -1142,6 +1159,20 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
 .steward-fd-quarantine-restore:disabled{opacity:.5;cursor:not-allowed}
 .steward-fd-quarantine-restore:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:2px}
 .steward-fd-cleanup-opt.is-static{color:var(--steward-muted);font-size:10.5px}
+/* ── UI Redesign 2026-12-31: confirm overlay ── */
+.steward-fd-confirm.steward-fd-light{--steward-modal-backdrop:rgba(24,33,58,.30)}
+.steward-fd-confirm.steward-fd-dark{--steward-modal-backdrop:rgba(5,8,18,.64)}
+.steward-fd-confirm-backdrop{-webkit-backdrop-filter:blur(6px) saturate(.95);backdrop-filter:blur(6px) saturate(.95)}
+.steward-fd-confirm.steward-fd-light .steward-fd-confirm-card{border-radius:14px;border-color:rgba(66,86,130,.13);box-shadow:0 4px 12px rgba(30,45,85,.06),0 24px 56px -12px rgba(30,45,85,.24),inset 0 1px 0 rgba(255,255,255,.95)}
+.steward-fd-confirm.steward-fd-dark .steward-fd-confirm-card{border-radius:14px;border-color:rgba(170,185,224,.14);box-shadow:0 8px 20px rgba(0,0,0,.32),0 28px 64px -12px rgba(0,0,0,.56),inset 0 1px 0 rgba(255,255,255,.06)}
+.steward-fd-confirm .steward-fd-confirm-btn{border-radius:9px;transition:background-color .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease}
+.steward-fd-confirm .steward-fd-confirm-btn.is-primary{background:#2563eb;border-color:transparent;color:#ffffff;box-shadow:0 2px 6px rgba(37,99,235,.22)}
+.steward-fd-confirm .steward-fd-confirm-btn.is-primary:hover{background:#1d4ed8;border-color:transparent;color:#ffffff;filter:none}
+.steward-fd-confirm.steward-fd-dark .steward-fd-confirm-btn.is-primary{background:#4f7cff;color:#ffffff}
+.steward-fd-confirm.steward-fd-dark .steward-fd-confirm-btn.is-primary:hover{background:#3f6bf2;color:#ffffff}
+.steward-fd-confirm .steward-fd-confirm-btn.is-danger{box-shadow:0 2px 6px rgba(184,50,66,.18)}
+.steward-fd-confirm .steward-fd-confirm-btn:focus-visible{outline:2px solid rgba(59,130,246,.65);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.steward-fd-confirm .steward-fd-confirm-btn{transition:none!important}}
     `
 
     // 通过确认的紧凑清理弹窗：左对齐双按钮、图标在标题左侧，列表限高滚动，
@@ -2868,6 +2899,37 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
   .steward-fd-nav-foot .steward-fd-update-error{position:absolute;right:0;top:calc(100% + 5px);z-index:4;width:max-content;max-width:min(300px,calc(100vw - 20px));padding:6px 8px;border:1px solid var(--steward-page-border-strong);border-radius:7px;background:var(--steward-page-panel);box-shadow:var(--steward-page-shadow)}
   .steward-fd-nav-foot .steward-fd-update-error .steward-fd-update-msg{position:static;width:auto;max-width:100%;padding:0;border:0;border-radius:0;background:transparent;box-shadow:none}
 }
+/* ── UI Redesign 2026-12-31: settings overlay ── */
+.steward-fd-page.steward-page-light{--steward-page-bg:#f7f8fb;--steward-page-side:#f1f4f9;--steward-page-panel:#ffffff;--steward-page-card:#ffffff;--steward-page-border:rgba(100,116,139,.15);--steward-page-border-strong:rgba(100,116,139,.25);--steward-page-shadow:0 1px 2px rgba(15,23,42,.03),0 8px 24px -12px rgba(15,23,42,.07);--steward-page-accent:#4f46e5;--steward-page-accent-soft:#eef0fe;--steward-page-accent-text:#3730a3;--steward-page-accent-border:rgba(99,102,241,.30);--steward-page-focus:#6366f1;--steward-page-focus-ring:rgba(99,102,241,.13)}
+.steward-fd-page.steward-page-dark{--steward-page-bg:#0d121d;--steward-page-side:#111725;--steward-page-panel:#171f30;--steward-page-card:#171f30;--steward-page-border:rgba(148,163,184,.12);--steward-page-border-strong:rgba(148,163,184,.22);--steward-page-shadow:0 1px 2px rgba(0,0,0,.24),0 12px 28px -14px rgba(0,0,0,.48);--steward-page-accent:#818cf8;--steward-page-accent-soft:rgba(99,102,241,.16);--steward-page-accent-text:#c7d2fe;--steward-page-accent-border:rgba(129,140,248,.30);--steward-page-focus:#818cf8;--steward-page-focus-ring:rgba(129,140,248,.20)}
+.steward-fd-page .steward-fd-nav{border-right:1px solid var(--steward-page-border)}
+.steward-fd-page .steward-fd-card{border-radius:12px;border-color:var(--steward-page-border)}
+.steward-fd-page .steward-fd-tab{border-radius:10px;transition:background-color .16s ease,color .16s ease,border-color .16s ease}
+.steward-fd-page .steward-fd-tab:hover:not(.is-active){background:rgba(100,116,139,.08);color:var(--steward-page-text)}
+.steward-fd-page.steward-page-dark .steward-fd-tab:hover:not(.is-active){background:rgba(148,163,184,.08)}
+.steward-fd-page .steward-fd-tab.is-active{background:#eef0fe;color:#3730a3;font-weight:600;border-color:rgba(99,102,241,.16);border-left:3px solid #4f46e5;padding-left:8px;box-shadow:none}
+.steward-fd-page .steward-fd-tab.is-active:hover{background:#e6e9fd;color:#3730a3}
+.steward-fd-page.steward-page-dark .steward-fd-tab.is-active{background:rgba(99,102,241,.18);color:#e0e7ff;border-color:rgba(129,140,248,.24);border-left-color:#818cf8}
+.steward-fd-page.steward-page-dark .steward-fd-tab.is-active:hover{background:rgba(99,102,241,.24);color:#e0e7ff}
+.steward-fd-page .steward-fd-cap{border-bottom:1px solid var(--steward-page-border)}
+.steward-fd-page .steward-fd-badge,.steward-fd-page .steward-fd-guard-source,.steward-fd-page .steward-fd-guard-level{font-weight:500;letter-spacing:.01em;box-shadow:none}
+.steward-fd-page .steward-fd-guard-source{background:rgba(100,116,139,.07);color:var(--steward-page-sub);border-color:rgba(100,116,139,.16)}
+.steward-fd-page .steward-fd-guard-card[data-guard-source="runtime"] .steward-fd-guard-source{background:rgba(16,185,129,.07);color:var(--steward-page-ok-text);border-color:rgba(16,185,129,.18)}
+.steward-fd-page .steward-fd-guard-level{background:rgba(100,116,139,.06);color:var(--steward-page-sub);border-color:rgba(100,116,139,.15)}
+.steward-fd-page .steward-fd-guard-level[data-level="guaranteed"]{background:rgba(16,185,129,.07);border-color:rgba(16,185,129,.18)}
+.steward-fd-page .steward-fd-guard-level[data-level="best-effort"]{background:rgba(245,158,11,.08);border-color:rgba(245,158,11,.20)}
+.steward-fd-page .steward-fd-guard-level[data-level="not-guaranteed"]{background:rgba(239,68,68,.06);border-color:rgba(239,68,68,.18)}
+.steward-fd-page .steward-fd-input,.steward-fd-page .steward-fd-textarea,.steward-fd-page .steward-fd-num-ctrl{border-radius:10px;border-color:var(--steward-page-border);transition:border-color .15s ease,box-shadow .15s ease}
+.steward-fd-page .steward-fd-input:hover:not(:disabled):not(:focus),.steward-fd-page .steward-fd-textarea:hover:not(:disabled):not(:focus),.steward-fd-page .steward-fd-num-ctrl:hover:not(:focus-within){border-color:var(--steward-page-border-strong)}
+.steward-fd-page .steward-fd-input:focus,.steward-fd-page .steward-fd-input:focus-visible,.steward-fd-page .steward-fd-textarea:focus,.steward-fd-page .steward-fd-textarea:focus-visible,.steward-fd-page .steward-fd-num-ctrl:focus-within{border-color:var(--steward-page-focus);box-shadow:0 0 0 4px var(--steward-page-focus-ring);outline:none}
+.steward-fd-page .steward-fd-num-input:focus{box-shadow:none}
+.steward-fd-page .steward-fd-footer{background:color-mix(in srgb,var(--steward-page-panel) 88%,transparent);-webkit-backdrop-filter:blur(12px) saturate(1.08);backdrop-filter:blur(12px) saturate(1.08);border-top:1px solid var(--steward-page-border);box-shadow:0 -6px 20px -14px rgba(15,23,42,.14)}
+.steward-fd-page .steward-fd-footer .steward-fd-btn{border-radius:9px;font-weight:550}
+.steward-fd-page .steward-fd-footer .steward-fd-btn:not(.steward-fd-primary){background:transparent;border-color:var(--steward-page-border-strong);color:var(--steward-page-sub)}
+.steward-fd-page .steward-fd-footer .steward-fd-btn:not(.steward-fd-primary):hover:not(:disabled){background:var(--steward-page-accent-soft);border-color:var(--steward-page-accent-border);color:var(--steward-page-text)}
+.steward-fd-page .steward-fd-footer .steward-fd-primary{background:var(--steward-page-primary);border-color:transparent;color:#ffffff;box-shadow:0 2px 8px -2px rgba(47,98,233,.35)}
+.steward-fd-page .steward-fd-footer .steward-fd-primary:hover:not(:disabled){background:var(--steward-page-primary-hover);border-color:transparent}
+@media (prefers-reduced-motion:reduce){.steward-fd-page .steward-fd-tab,.steward-fd-page .steward-fd-input,.steward-fd-page .steward-fd-textarea,.steward-fd-page .steward-fd-num-ctrl{transition:none!important}}
 `
 
     function DownloadGlyph(props) {
