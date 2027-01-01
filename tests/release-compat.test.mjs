@@ -4,10 +4,10 @@ import test from 'node:test'
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
 
-test('current 0.4.x release declares DSH 0.4.x compatibility consistently in package and docs', () => {
+test('current 0.5.x release declares DSH 0.4.x compatibility consistently in package and docs', () => {
   const pkg = JSON.parse(read('package.json'))
   const version = pkg.version
-  assert.match(version, /^0\.4\.\d+$/)
+  assert.match(version, /^0\.5\.\d+$/)
   const escaped = version.replaceAll('.', '\\.')
   assert.equal(pkg.engines.node, '>=20')
   assert.equal(pkg.engines.dsh, '>=0.3.0-rc.1 <0.5.0-0')

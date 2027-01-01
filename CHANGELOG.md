@@ -2,6 +2,24 @@
 
 All notable changes to `dsh-dl-steward`. This file is kept concise; older detailed notes are available in the repository history.
 
+## 0.5.0 — 2027-01-01
+
+### Fixed
+- **junction 路径下的插件升级**：内部缓存目录先解析真实路径再校验与交付，`~/.dsh` 指向其他盘符时升级可正常完成；普通下载路径仍保持严格越界检查。
+- **宿主安装失败识别**：识别 DSH 0.4 返回的 `application: 'failed'` 错误；无运行时依赖的自包含 bundle 遇 pnpm `operation-error` 时改用已校验 tarball 直接安装并重载，返回完整 `ChangeResult`；含依赖包不走回退。
+- **线上版本标记**：安装完成后将 `file:` 声明规范化为线上精确版本，并同步两份 pnpm lockfile；无法安全识别时保持原样。
+- Windows 使用系统 `tar.exe`，其他平台使用 `PATH` 中的 `tar`。
+
+### Added
+- **一键清理已使用/已转移文件**：顶部保留两个图标按钮（清任务记录、红色清理已使用），悬停有提示；清理确认弹窗紧凑适配深浅色，文件列表限高滚动，支持勾选和“同时清除对应任务记录”。
+- **清理安全与隔离区**：仅清理已完成、仍在下载目录、已标记使用且 inode 与发布回执一致的文件；异常项跳过并报告。Windows 批量移入回收站（单次最多 200 项），失败回退可恢复隔离区；新增隔离区列表/恢复/清空（清空需确认），`ids: []` 表示不选任何文件，`cleanup_orphans` 未确认只返回计划。
+- **反馈与审计**：任务行显示“已清理”徽标，提示条报告成功/失败；清理弹窗增加“可清理 / 隔离区”页签；补全 `cleanup.used` 审计白名单与可读文本。
+- 新增 `steward_tasks` 与 HTTP 的 `mark_used`/`unmark_used`/`cleanup_used`、`quarantine_list`/`quarantine_restore`/`quarantine_purge`。
+
+### Verification
+- 覆盖 junction 升级、宿主失败回退、lockfile 规范化，以及清理筛选、批量回收站回退、隔离区恢复/清空、审计与 UI 交互。
+- 全量 Node 回归 **362 项：361 通过、1 项环境性跳过、0 失败**。
+
 ## 0.4.11 — 2026-12-29
 
 ### Fixed

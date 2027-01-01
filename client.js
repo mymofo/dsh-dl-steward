@@ -12,7 +12,15 @@ window.__ModuleLoader__.load({
     'use strict'
 
     var React = require('react')
+    var ReactDOM = null
+    try { ReactDOM = require('react-dom') } catch (error) { ReactDOM = null }
     var h = React.createElement
+    function portalToBody(node) {
+      if (node && ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined' && document.body) {
+        return ReactDOM.createPortal(node, document.body)
+      }
+      return node
+    }
     var TASKS_URL = '/dl-steward/tasks'
     var ACTION_URL = '/dl-steward/tasks/action'
     var SETTINGS_URL = '/dl-steward/settings'
@@ -151,9 +159,53 @@ window.__ModuleLoader__.load({
       var total = Number(count)
       if (!isFinite(total) || total <= 0) return null
       return {
-        kind: 'clear', tone: 'amber', title: '清理已结束的任务记录？',
-        description: '只清理界面记录，不会删除已下载的文件。',
-        safeLabel: '取消', actionLabel: '清理记录',
+        kind: 'clear', tone: 'neutral', icon: 'list', title: '清任务记录',
+        description: '只移除列表中的已完成任务卡片，不删除下载目录里的文件。',
+        statLabel: '将清除记录', statValue: total + ' 条',
+        note: '下载目录中的文件会完整保留，磁盘空间不会变化。',
+        safeLabel: '取消', actionLabel: '清任务记录',
+      }
+    }
+
+    function cleanupTasksOf(tasks) {
+      return (Array.isArray(tasks) ? tasks : []).filter(function (task) { return task && task.cleanupEligible === true })
+    }
+
+    function cleanupConfirmModel(candidates, options) {
+      var list = Array.isArray(candidates) ? candidates.filter(function (task) { return task && typeof task.id === 'string' }) : []
+      var quarantineCount = options && Number(options.quarantineCount) > 0 ? Math.floor(Number(options.quarantineCount)) : 0
+      if (list.length === 0 && quarantineCount === 0) return null
+      var bytes = list.reduce(function (sum, task) {
+        var value = Number(task.cleanupSize)
+        if (!isFinite(value) || value < 0) value = Number(task.size) || Number(task.received) || 0
+        return sum + value
+      }, 0)
+      var quarantineOnly = list.length === 0
+      return {
+        kind: 'cleanup-used', tone: 'danger', icon: 'trash',
+        title: quarantineOnly ? '清理与隔离区' : '清理已使用文件',
+        description: quarantineOnly ? '当前没有可清理的已使用文件；可在「隔离区」页签恢复或清空隔离区文件。' : '只处理仍在下载目录、且已标记为已使用或已转移的文件。',
+        statLabel: quarantineOnly ? '隔离区可恢复文件' : '已使用 / 已转移',
+        statValue: quarantineOnly ? quarantineCount + ' 项' : list.length + ' 项 · ' + formatBytes(bytes),
+        candidates: list.map(function (task) {
+          var value = Number(task.cleanupSize)
+          if (!isFinite(value) || value < 0) value = Number(task.size) || Number(task.received) || 0
+          return { id: task.id, fileName: task.fileName || task.id, size: value, usageState: task.usageState || '', usedBy: task.usedBy || '', transferredTo: task.transferredTo || '' }
+        }),
+        note: quarantineOnly ? '隔离区文件来自回收站失败时的回退保存，可在「隔离区」页签恢复到原下载位置。' : '仅列出仍留在下载目录的已使用/已转移文件；已移走或被替换的文件不会出现。',
+        safeLabel: '取消', actionLabel: quarantineOnly ? '请选择可清理文件' : '移入回收站并清理 ' + list.length + ' 项',
+      }
+    }
+
+    function quarantineClearConfirmModel(count, bytes) {
+      var total = Number(count)
+      if (!isFinite(total) || total <= 0) return null
+      return {
+        kind: 'quarantine-clear', tone: 'danger', icon: 'trash', title: '清空隔离区？',
+        description: '将永久删除隔离区中的全部文件，无法恢复；如仍想保留请先恢复或取消。',
+        statLabel: '隔离区文件', statValue: total + ' 项 · ' + formatBytes(Number(bytes) || 0),
+        note: '只清空下载管家的隔离区，不影响系统回收站或任务记录。',
+        safeLabel: '取消', actionLabel: '永久删除 ' + total + ' 项',
       }
     }
 
@@ -295,8 +347,9 @@ window.__ModuleLoader__.load({
     ]
 
     function useTaskFeed() {
-      var [state, setState] = React.useState({ tasks: [], loaded: false, version: '', guard: null })
+      var [state, setState] = React.useState({ tasks: [], quarantine: [], loaded: false, version: '', guard: null })
       var [notice, setNotice] = React.useState('')
+      var [noticeTone, setNoticeTone] = React.useState('error')
       // Persistent problem reports: unlike the transient notice flash, these
       // stay visible until dismissed, superseded by a success, or retried.
       var [problem, setProblem] = React.useState(null)
@@ -306,9 +359,10 @@ window.__ModuleLoader__.load({
       var refreshNow = React.useRef(null)
       var aliveRef = React.useRef(true)
 
-      function flash(message) {
+      function flash(message, tone) {
         if (!aliveRef.current) return
         setNotice(message)
+        setNoticeTone(tone === 'success' ? 'success' : 'error')
         if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
         noticeTimer.current = window.setTimeout(function () {
           noticeTimer.current = null
@@ -366,12 +420,13 @@ window.__ModuleLoader__.load({
               rememberSecurity(result.res, result.body)
               if (!result.res.ok || !result.body || result.body.ok !== true) throw apiError(result)
               var tasks = Array.isArray(result.body.tasks) ? result.body.tasks : []
+              var quarantine = Array.isArray(result.body.quarantine) ? result.body.quarantine : []
               // A slow poll must never overwrite the newer snapshot returned by
               // a completed pause/resume/cancel/remove action.
               if (seq >= appliedSeq.current) {
                 appliedSeq.current = seq
                 setState(function (prev) {
-                  return { tasks: tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '', guard: extractGuard(result.body, tasks) || prev.guard || null }
+                  return { tasks: tasks, quarantine: quarantine, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '', guard: extractGuard(result.body, tasks) || prev.guard || null }
                 })
               }
               // A successful poll clears a load problem only; an operation
@@ -416,16 +471,17 @@ window.__ModuleLoader__.load({
       // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [])
 
-      function act(action, id) {
+      function act(action, id, extra) {
         var controller = typeof AbortController === 'function' ? new AbortController() : null
         var guard = window.setTimeout(function () { if (controller) { try { controller.abort() } catch (error) { /* ignore */ } } }, REQUEST_TIMEOUT_MS)
         var seq = ++feedSeq.current
         return Promise.resolve()
           .then(function () {
+            var payload = Object.assign({ action: action, id: id || '' }, extra && typeof extra === 'object' ? extra : {})
             return fetch(ACTION_URL, {
               method: 'POST', cache: 'no-store',
               headers: { 'content-type': 'application/json', Accept: 'application/json', 'x-steward-csrf': csrfToken },
-              body: JSON.stringify({ action: action, id: id || '' }),
+              body: JSON.stringify(payload),
               signal: controller ? controller.signal : undefined,
             })
           })
@@ -438,7 +494,7 @@ window.__ModuleLoader__.load({
               if (seq >= appliedSeq.current) {
                 appliedSeq.current = seq
                 setState(function (prev) {
-                  return { tasks: result.body.tasks, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '', guard: extractGuard(result.body, result.body.tasks) || prev.guard || null }
+                  return { tasks: result.body.tasks, quarantine: Array.isArray(result.body.quarantine) ? result.body.quarantine : (Array.isArray(prev.quarantine) ? prev.quarantine : []), loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '', guard: extractGuard(result.body, result.body.tasks) || prev.guard || null }
                 })
               }
             }
@@ -457,7 +513,7 @@ window.__ModuleLoader__.load({
           })
       }
 
-      return { state: state, notice: notice, problem: problem, flash: flash, act: act, refresh: refresh, dismissProblem: dismissProblem }
+      return { state: state, notice: notice, noticeTone: noticeTone, problem: problem, flash: flash, act: act, refresh: refresh, dismissProblem: dismissProblem }
     }
 
     // 顶栏圆环：无任务时是灰色空环；有未结束任务时用主题色弧线，旁边的整数百分比显示总体进度。
@@ -487,6 +543,13 @@ window.__ModuleLoader__.load({
       var size = props && props.size ? props.size : 14
       return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
         h('path', { d: 'M3 4.5h10' }), h('path', { d: 'M6.1 4.5V3.1c0-.33.27-.6.6-.6h2.6c.33 0 .6.27.6.6v1.4' }), h('path', { d: 'M4.5 4.5l.5 8.1c.03.5.45.9.95.9h4.1c.5 0 .92-.4.95-.9l.5-8.1' }), h('path', { d: 'M6.7 7.1v3.8' }), h('path', { d: 'M9.3 7.1v3.8' })
+      )
+    }
+
+    function ListMinusIcon(props) {
+      var size = props && props.size ? props.size : 14
+      return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+        h('path', { d: 'M2.5 4.5h11' }), h('path', { d: 'M2.5 8h7' }), h('path', { d: 'M2.5 11.5h4.5' }), h('path', { d: 'M10.8 10.1l3.6 3.6' }), h('path', { d: 'M14.4 10.1l-3.6 3.6' })
       )
     }
 
@@ -550,7 +613,7 @@ window.__ModuleLoader__.load({
       }
 
       var isDanger = model.tone === 'danger'
-      var glyph = model.kind === 'clear' ? h(TrashIcon, { size: 17 }) : h(AlertTriangleIcon, { size: 17 })
+      var glyph = (model.kind === 'clear' || model.kind === 'quarantine-clear') ? h(TrashIcon, { size: 17 }) : h(AlertTriangleIcon, { size: 17 })
 
       return h(React.Fragment, null,
         h('style', { key: 'steward-confirm-style' }, confirmCss),
@@ -657,17 +720,27 @@ window.__ModuleLoader__.load({
 .steward-fd-pill[data-expanded="false"] .steward-fd-title{height:16px;line-height:16px}
 /* 段数超出可展示上限时优先保留「另有 N 个任务」，不再挤占位置的明细。 */
 .steward-fd-pill .steward-fd-warn-badge{display:grid;place-items:center;flex:0 0 auto;width:15px;height:15px;border-radius:50%;border:1px solid var(--steward-red-border);background:var(--steward-red-soft);color:var(--steward-red);font-size:9.5px;font-weight:700;line-height:1}
+.steward-fd-pill .steward-fd-warn-badge[data-tone="success"]{border-color:var(--steward-blue-border);background:var(--steward-blue-soft);color:var(--steward-blue)}
 .steward-fd-pill .steward-fd-notice-text{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-red);font-size:11px;font-weight:500}
-.steward-fd-pill .steward-fd-clear{display:inline-flex;align-items:center;justify-content:center;gap:0;flex:0 0 auto;width:20px;min-width:20px;height:20px;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:var(--steward-muted);font-family:inherit;font-size:11px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;transition:color .14s ease}
-.steward-fd-pill .steward-fd-clear:hover{color:var(--steward-red);background:transparent;border-color:transparent}
-.steward-fd-pill .steward-fd-clear:disabled{opacity:.45;cursor:not-allowed;background:transparent;color:var(--steward-muted);border-color:transparent}
-.steward-fd-pill .steward-fd-clear:focus-visible, .steward-fd-pill .steward-fd-btn:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:1px}
+.steward-fd-pill .steward-fd-head-actions{display:inline-flex;align-items:center;gap:1px;flex:0 0 auto}
+.steward-fd-pill .steward-fd-clear, .steward-fd-pill .steward-fd-cleanup-used{display:inline-flex;align-items:center;justify-content:center;gap:0;flex:0 0 auto;width:20px;min-width:20px;height:20px;margin:0;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--steward-muted);font-family:inherit;font-size:11px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;transition:color .14s ease,background-color .14s ease,border-color .14s ease}
+.steward-fd-pill .steward-fd-clear:hover{color:var(--steward-text);background:var(--steward-control-bg);border-color:var(--steward-control-border)}
+.steward-fd-pill .steward-fd-cleanup-used{color:var(--steward-red)}
+.steward-fd-pill .steward-fd-cleanup-used:hover{color:var(--steward-red);background:var(--steward-red-soft);border-color:var(--steward-red-border)}
+.steward-fd-pill .steward-fd-cleanup-used[data-cleanup-empty="true"]{opacity:.5}
+.steward-fd-pill .steward-fd-clear:disabled, .steward-fd-pill .steward-fd-cleanup-used:disabled{opacity:.45;cursor:not-allowed;background:transparent;color:var(--steward-muted);border-color:transparent}
+.steward-fd-pill .steward-fd-clear:focus-visible, .steward-fd-pill .steward-fd-cleanup-used:focus-visible, .steward-fd-pill .steward-fd-btn:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:1px}
 /* F-03/F-04: persistent compact problem strip (never auto-hides; dismiss or success clears it) */
 .steward-fd-pill[data-problem="true"]{border-color:var(--steward-red-border)}
 .steward-fd-pill[data-problem="true"][data-expanded="false"]{border-radius:12px}
 .steward-fd-pill .steward-fd-pill-error{display:flex;align-items:center;gap:6px;flex:0 0 auto;min-width:0;max-width:100%;padding:3px 8px;border-top:1px solid var(--steward-line);color:var(--steward-red);font-size:11px;line-height:1.35}
 .steward-fd-pill[data-expanded="false"] .steward-fd-pill-error{padding:2px 10px 3px;border-top:0}
 .steward-fd-pill .steward-fd-pill-error-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.steward-fd-pill .steward-fd-pill-notice{display:flex;align-items:center;flex:0 0 auto;min-width:0;max-width:100%;padding:3px 10px 4px;border-top:1px solid var(--steward-line);color:var(--steward-red);font-size:11px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.steward-fd-pill .steward-fd-pill-notice[data-tone="success"]{color:var(--steward-blue)}
+.steward-fd-pill[data-expanded="false"] .steward-fd-pill-notice{padding:2px 10px 3px;border-top:0}
+.steward-fd-pill .steward-fd-quarantine-head{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0}
+.steward-fd-pill .steward-fd-quarantine-count{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;margin-left:auto;color:var(--steward-text-2);font-size:11px;font-weight:600}
 .steward-fd-pill .steward-fd-pill-retry{flex:0 0 auto;height:18px;padding:0 7px;border:1px solid var(--steward-red-border);border-radius:6px;background:var(--steward-red-soft);color:var(--steward-red);font:inherit;font-size:10.5px;font-weight:600;line-height:16px;cursor:pointer;white-space:nowrap}
 .steward-fd-pill .steward-fd-pill-error-x{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:18px;height:18px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--steward-muted);font:inherit;font-size:13px;line-height:1;cursor:pointer}
 .steward-fd-pill .steward-fd-pill-error-x:hover{color:var(--steward-red)}
@@ -950,7 +1023,9 @@ window.__ModuleLoader__.load({
   .steward-fd-pill .steward-fd-row .steward-fd-size-compact{gap:3px}
   .steward-fd-pill .steward-fd-row .steward-fd-size-compact .steward-fd-amount, .steward-fd-pill .steward-fd-row .steward-fd-size-compact .steward-fd-speed{font-size:10.5px;letter-spacing:-.005em}
 }
-
+.steward-fd-pill .steward-fd-used-badge{position:absolute;left:4px;top:50%;z-index:2;display:inline-flex;align-items:center;height:14px;padding:0 5px;border-radius:4px;border:1px solid var(--steward-blue-border);background:var(--steward-bg);color:var(--steward-blue);font-size:9px;font-weight:600;line-height:1;white-space:nowrap;pointer-events:none;transform:translateY(-50%)}
+.steward-fd-pill .steward-fd-used-badge[data-usage="cleaned"]{border-color:var(--steward-control-border);color:var(--steward-muted)}
+.steward-fd-pill .steward-fd-row .steward-fd-file-name.has-usage{padding-left:43px;padding-right:4px}
     `
 
     // Confirmation dialog styles live with StewardConfirm itself (not with the
@@ -998,7 +1073,310 @@ window.__ModuleLoader__.load({
 @keyframes steward-confirm-rise{from{opacity:0;transform:translateY(7px) scale(.985)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.steward-fd-confirm-backdrop,.steward-fd-confirm-card{animation:none!important}.steward-fd-confirm-btn{transition:none!important}}
 @media (max-width:430px){.steward-fd-confirm-backdrop{padding:10px}.steward-fd-confirm-card{width:min(312px,100%);padding:13px 13px 12px;border-radius:13px}.steward-fd-confirm-btn{flex:1 1 0;min-width:0;height:32px}}
+/* ── approved cleanup dialogs: inline icon + compact list with bounded height ── */
+.steward-fd-cleanup-backdrop{overflow:auto;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none}
+.steward-fd-confirm-backdrop.steward-fd-cleanup-backdrop{background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none}
+.steward-fd-cleanup-card{position:relative;display:flex;flex-direction:column;width:min(450px,100%);max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);max-height:100%;margin:auto;overflow:auto;padding:15px 18px 13px;border:1px solid var(--steward-modal-border);border-radius:16px;background:var(--steward-modal-bg);color:var(--steward-text);box-shadow:0 20px 55px rgba(15,23,42,.26),0 6px 16px rgba(15,23,42,.12),var(--steward-modal-shadow);outline:none;animation:steward-confirm-rise .2s cubic-bezier(.2,.8,.2,1) both}
+.steward-fd-confirm.steward-fd-dark .steward-fd-cleanup-card{box-shadow:0 24px 60px rgba(0,0,0,.62),0 6px 18px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.065)}
+.steward-fd-cleanup-card[data-kind="clear"]{width:min(400px,100%)}
+.steward-fd-cleanup-head,.steward-fd-cleanup-desc,.steward-fd-cleanup-stat,.steward-fd-cleanup-note,.steward-fd-cleanup-options,.steward-fd-cleanup-warn,.steward-fd-cleanup-actions{flex:0 0 auto}
+.steward-fd-cleanup-head{display:flex;align-items:center;gap:8px;margin-bottom:5px;min-width:0}
+.steward-fd-cleanup-glyph{display:flex;align-items:center;justify-content:center;flex:0 0 auto;width:26px;height:26px;border-radius:8px;background:var(--steward-control-bg);color:var(--steward-muted)}
+.steward-fd-cleanup-glyph[data-tone="danger"]{background:var(--steward-red-soft);color:var(--steward-red)}
+.steward-fd-cleanup-glyph svg{display:block;width:15px;height:15px}
+.steward-fd-cleanup-title{margin:0;min-width:0;color:var(--steward-text);font-size:17px;font-weight:700;line-height:1.35;letter-spacing:.005em}
+.steward-fd-cleanup-desc{margin:0 0 8px;color:var(--steward-text-2);font-size:11px;line-height:1.5;text-wrap:pretty}
+.steward-fd-cleanup-stat{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 9px;margin-bottom:8px;border:1px solid var(--steward-control-border);border-radius:9px;background:var(--steward-control-bg);color:var(--steward-muted);font-size:11px}
+.steward-fd-cleanup-stat[data-tone="danger"]{border-color:var(--steward-red-border);background:var(--steward-red-soft);color:var(--steward-text-2)}
+.steward-fd-cleanup-stat b{font-size:12px;font-weight:700;color:var(--steward-text);white-space:nowrap}
+.steward-fd-cleanup-stat[data-tone="danger"] b{color:var(--steward-red)}
+.steward-fd-cleanup-note{padding:6px 9px;margin-bottom:9px;border:1px dashed var(--steward-control-border);border-radius:9px;background:var(--steward-control-bg);color:var(--steward-muted);font-size:10px;line-height:1.45}
+.steward-fd-cleanup-list{flex:0 1 auto;min-height:0;max-height:min(156px,30vh);max-height:min(156px,30dvh);overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--steward-control-border);border-radius:9px;margin-bottom:8px;background:transparent;scrollbar-width:thin}
+.steward-fd-cleanup-list::-webkit-scrollbar{width:6px}
+.steward-fd-cleanup-list::-webkit-scrollbar-thumb{border-radius:99px;background:var(--steward-control-border)}
+.steward-fd-cleanup-row{display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:6px 9px;border:0;border-bottom:1px solid var(--steward-line);border-radius:0;background:transparent;color:var(--steward-text-2);font-family:inherit;font-size:11px;line-height:1.3;text-align:left;cursor:pointer}
+.steward-fd-cleanup-row:last-child{border-bottom:0}
+.steward-fd-cleanup-row:hover{background:var(--steward-control-bg)}
+.steward-fd-cleanup-row:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:-1px}
+.steward-fd-check{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:14px;height:14px;border:1.5px solid var(--steward-control-border);border-radius:4px;background:transparent}
+.steward-fd-check[data-checked="true"]{border-color:var(--steward-red);background:var(--steward-red)}
+.steward-fd-check[data-checked="true"]::after{content:"";width:6.5px;height:3.5px;border-left:1.6px solid #fff;border-bottom:1.6px solid #fff;transform:rotate(-45deg) translate(1px,-1px)}
+.steward-fd-cleanup-file{display:flex;flex:1 1 auto;flex-direction:column;gap:2px;min-width:0}
+.steward-fd-cleanup-file b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-text);font-size:11px;font-weight:600}
+.steward-fd-cleanup-file small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-muted);font-size:10px}
+.steward-fd-cleanup-size{flex:0 0 auto;color:var(--steward-muted);font-size:10px;font-variant-numeric:tabular-nums}
+.steward-fd-cleanup-options{display:flex;flex-direction:column;gap:5px;margin:7px 0 8px}
+.steward-fd-cleanup-opt{display:flex;align-items:center;gap:7px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--steward-text-2);font-family:inherit;font-size:11px;line-height:1.35;text-align:left;cursor:pointer}
+.steward-fd-cleanup-opt.is-static{cursor:default}
+button.steward-fd-cleanup-opt:hover{color:var(--steward-text)}
+button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:2px}
+.steward-fd-radio{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:13px;height:13px;border:1.5px solid var(--steward-control-border);border-radius:50%}
+.steward-fd-radio[data-checked="true"]{border-color:var(--steward-red)}
+.steward-fd-radio[data-checked="true"]::after{content:"";width:6.5px;height:6.5px;border-radius:50%;background:var(--steward-red)}
+.steward-fd-cleanup-warn{padding:6px 9px;border:1px dashed var(--steward-control-border);border-radius:9px;background:var(--steward-control-bg);color:var(--steward-muted);font-size:10px;line-height:1.45}
+.steward-fd-cleanup-actions{display:flex;flex:0 0 auto;gap:8px;margin-top:9px}
+.steward-fd-cleanup-btn{display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 12px;border:1px solid var(--steward-control-border);border-radius:9px;background:var(--steward-control-bg);color:var(--steward-text-2);font-family:inherit;font-size:11.5px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,border-color .14s ease,color .14s ease,transform .08s ease}
+.steward-fd-cleanup-btn:hover{background:var(--steward-control-hover);color:var(--steward-text)}
+.steward-fd-cleanup-btn:active{transform:translateY(1px)}
+.steward-fd-cleanup-btn:focus-visible{outline:2px solid var(--steward-blue);outline-offset:2px}
+.steward-fd-cleanup-btn:disabled{opacity:.5;cursor:not-allowed}
+.steward-fd-cleanup-btn.is-safe{flex:0 0 76px;background:var(--steward-modal-bg)}
+.steward-fd-cleanup-btn.is-ok{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.steward-fd-cleanup-btn.is-ok.is-danger{border-color:transparent;background:var(--steward-modal-danger-bg);color:var(--steward-modal-danger-text);font-weight:650;box-shadow:0 4px 10px rgba(220,38,38,.18)}
+.steward-fd-cleanup-btn.is-ok.is-danger:hover{background:var(--steward-modal-danger-hover);color:var(--steward-modal-danger-text)}
+@media (max-width:430px){.steward-fd-cleanup-backdrop{padding:10px}.steward-fd-cleanup-card{width:min(390px,100%);max-height:calc(100vh - 20px);max-height:calc(100dvh - 20px);max-height:100%;padding:15px 14px 13px;border-radius:14px}.steward-fd-cleanup-btn.is-safe{flex:0 0 64px}}
+@media (max-height:520px){.steward-fd-cleanup-card{padding-top:14px;padding-bottom:12px}.steward-fd-cleanup-list{max-height:min(88px,24vh);max-height:min(88px,24dvh)}}
+@media (prefers-reduced-motion:reduce){.steward-fd-cleanup-card,.steward-fd-cleanup-btn{animation:none!important;transition:none!important}}
+.steward-fd-cleanup-tabs{display:flex;gap:4px;margin:0 0 8px;flex:0 0 auto}
+.steward-fd-cleanup-tab{flex:1 1 0;height:26px;padding:0 8px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--steward-muted);font-family:inherit;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
+.steward-fd-cleanup-tab:hover{background:var(--steward-control-bg);color:var(--steward-text)}
+.steward-fd-cleanup-tab[data-active="true"]{border-color:var(--steward-blue);background:var(--steward-blue-soft);color:var(--steward-text)}
+.steward-fd-cleanup-tab:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:1px}
+.steward-fd-quarantine-row{display:flex;align-items:center;gap:8px;padding:6px 9px;border-bottom:1px solid var(--steward-line)}
+.steward-fd-quarantine-row:last-child{border-bottom:0}
+.steward-fd-quarantine-info{display:flex;flex:1 1 auto;flex-direction:column;gap:2px;min-width:0}
+.steward-fd-quarantine-info b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-text);font-size:11px;font-weight:600}
+.steward-fd-quarantine-info small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-muted);font-size:10px}
+.steward-fd-quarantine-restore{flex:0 0 auto;height:24px;padding:0 8px;border:1px solid var(--steward-control-border);border-radius:6px;background:var(--steward-control-bg);color:var(--steward-text-2);font-family:inherit;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+.steward-fd-quarantine-restore:hover:not(:disabled){background:var(--steward-control-hover);color:var(--steward-text)}
+.steward-fd-quarantine-restore:disabled{opacity:.5;cursor:not-allowed}
+.steward-fd-quarantine-restore:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:2px}
+.steward-fd-cleanup-opt.is-static{color:var(--steward-muted);font-size:10.5px}
     `
+
+    // 通过确认的紧凑清理弹窗：左对齐双按钮、图标在标题左侧，列表限高滚动，
+    // 文件特别多或窗口很矮时也不会超出屏幕下边界。
+    function StewardCleanupDialog(props) {
+      var model = props.model
+      var themeClass = props.themeClass
+      var isClear = model.kind === 'clear'
+      var isDanger = model.tone === 'danger'
+      var candidateList = Array.isArray(model.candidates) ? model.candidates : []
+      var quarantineList = Array.isArray(props.quarantine) ? props.quarantine : []
+      var hasQuarantine = !isClear && quarantineList.length > 0
+      var initialTab = !isClear && candidateList.length === 0 && hasQuarantine ? 'quarantine' : 'files'
+      var initialSelected = {}
+      candidateList.forEach(function (candidate) { initialSelected[candidate.id] = true })
+      var selectedPair = React.useState(initialSelected)
+      var selectedMap = selectedPair[0]
+      var setSelectedMap = selectedPair[1]
+      var removePair = React.useState(false)
+      var removeRecords = removePair[0]
+      var setRemoveRecords = removePair[1]
+      var anchorPair = React.useState(null)
+      var anchorPos = anchorPair[0]
+      var setAnchorPos = anchorPair[1]
+      var tabPair = React.useState(initialTab)
+      var activeTab = hasQuarantine && tabPair[0] === 'quarantine' ? 'quarantine' : 'files'
+      var setActiveTab = tabPair[1]
+      var cardRef = React.useRef(null)
+      var safeRef = React.useRef(null)
+      var previousFocusRef = React.useRef(null)
+
+      React.useEffect(function () {
+        previousFocusRef.current = props.returnFocus && props.returnFocus.isConnected !== false ? props.returnFocus : document.activeElement
+        return function () {
+          var previous = previousFocusRef.current
+          if (previous && previous.isConnected !== false && typeof previous.focus === 'function') {
+            try { previous.focus({ preventScroll: true }) } catch (error) { /* originating control may be gone */ }
+          }
+        }
+      }, [])
+
+      React.useEffect(function () {
+        var node = safeRef.current
+        if (node && typeof node.focus === 'function') {
+          try { node.focus({ preventScroll: true }) } catch (error) { /* ignore */ }
+        }
+      }, [model.kind])
+
+      var useAnchorEffect = React.useLayoutEffect || React.useEffect
+      useAnchorEffect(function () {
+        function updateAnchor() {
+          var anchor = props.anchorRef && props.anchorRef.current ? props.anchorRef.current : props.anchor
+          if (!anchor || typeof anchor.getBoundingClientRect !== 'function' || typeof window === 'undefined') return
+          var rect = anchor.getBoundingClientRect()
+          if (!rect || rect.width <= 0 || rect.height <= 0) return
+          var gap = 4
+          var edge = 10
+          var right = Math.max(edge, Math.round(window.innerWidth - rect.right))
+          var bottom = Math.max(edge, Math.round(window.innerHeight - rect.top + gap))
+          var maxHeight = Math.max(96, Math.floor(rect.top - gap - edge))
+          setAnchorPos(function (prev) {
+            if (prev && prev.right === right && prev.bottom === bottom && prev.maxHeight === maxHeight) return prev
+            return { right: right, bottom: bottom, maxHeight: maxHeight }
+          })
+        }
+        updateAnchor()
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('resize', updateAnchor)
+          window.addEventListener('scroll', updateAnchor, true)
+          return function () {
+            window.removeEventListener('resize', updateAnchor)
+            window.removeEventListener('scroll', updateAnchor, true)
+          }
+        }
+      }, [model.kind, props.anchor, props.anchorRef])
+
+      function onKeyDown(event) {
+        if (event.key === 'Escape') {
+          if (event.preventDefault) event.preventDefault()
+          if (event.stopPropagation) event.stopPropagation()
+          props.onCancel()
+          return
+        }
+        if (event.key !== 'Tab') return
+        var root = cardRef.current
+        if (!root) return
+        var nodes = Array.prototype.slice.call(root.querySelectorAll('button:not(:disabled)')).filter(function (node) { return node && node.offsetParent !== null })
+        if (nodes.length === 0) { if (event.preventDefault) event.preventDefault(); return }
+        var first = nodes[0]
+        var last = nodes[nodes.length - 1]
+        if (event.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) {
+          if (event.preventDefault) event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) {
+          if (event.preventDefault) event.preventDefault()
+          first.focus()
+        }
+      }
+
+      function toggleCandidate(id) {
+        setSelectedMap(function (prev) {
+          var next = Object.assign({}, prev)
+          if (next[id] === true) delete next[id]
+          else next[id] = true
+          return next
+        })
+      }
+
+      var selectedIds = candidateList.filter(function (item) { return selectedMap[item.id] === true }).map(function (item) { return item.id })
+      var confirmDisabled = !isClear && selectedIds.length === 0
+
+      function confirm() {
+        if (activeTab === 'quarantine') {
+          if (quarantineList.length > 0 && typeof props.onQuarantinePurge === 'function') props.onQuarantinePurge()
+          return
+        }
+        if (confirmDisabled) return
+        if (isClear) { props.onConfirm(); return }
+        props.onConfirm({ ids: selectedIds.slice(), removeRecords: removeRecords === true })
+      }
+
+      var rows = isClear ? null : (activeTab === 'quarantine'
+        ? h('div', { className: 'steward-fd-cleanup-list steward-fd-quarantine-list', role: 'list', 'aria-label': '隔离区文件' },
+          quarantineList.map(function (item) {
+            var metaParts = [formatBytes(Number(item.size) || 0)]
+            if (item.modifiedAt) metaParts.push(String(item.modifiedAt).slice(0, 10))
+            metaParts.push(item.recoverable ? '可恢复原位置' : '缺少原始路径')
+            var restoreKey = 'quarantine-restore:' + item.id
+            var restoreBusy = !!(props.busy && props.busy[restoreKey])
+            return h('div', { key: 'quarantine-' + item.id, className: 'steward-fd-quarantine-row', role: 'listitem', title: item.originalPath || '' },
+              h('span', { className: 'steward-fd-quarantine-info' },
+                h('b', null, item.fileName || item.id),
+                h('small', null, metaParts.join(' · '))
+              ),
+              h('button', {
+                type: 'button', className: 'steward-fd-quarantine-restore', disabled: restoreBusy || typeof props.onQuarantineRestore !== 'function',
+                onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); if (typeof props.onQuarantineRestore === 'function') props.onQuarantineRestore(item.id) },
+              }, restoreBusy ? '恢复中…' : '恢复')
+            )
+          })
+        )
+        : h('div', { className: 'steward-fd-cleanup-list', role: 'group', 'aria-label': '可清理文件' },
+          candidateList.map(function (candidate) {
+            var checked = selectedMap[candidate.id] === true
+            var meta = [candidate.usageState === 'transferred' ? '已转移' : '已使用']
+            if (candidate.usedBy === 'open') meta.push('打开过')
+            else if (candidate.usedBy === 'manual') meta.push('手动标记')
+            if (candidate.transferredTo) meta.push(candidate.transferredTo)
+            return h('button', {
+              key: 'cleanup-' + candidate.id, type: 'button', className: 'steward-fd-cleanup-row',
+              role: 'checkbox', 'aria-checked': checked ? 'true' : 'false',
+              onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); toggleCandidate(candidate.id) },
+            },
+              h('span', { className: 'steward-fd-check', 'data-checked': checked ? 'true' : 'false', 'aria-hidden': 'true' }),
+              h('span', { className: 'steward-fd-cleanup-file' },
+                h('b', null, candidate.fileName),
+                h('small', null, meta.join(' · '))
+              ),
+              h('span', { className: 'steward-fd-cleanup-size' }, formatBytes(candidate.size || 0))
+            )
+          })
+        )
+      )
+
+      var options = isClear ? null : (activeTab === 'quarantine' ? null : h('div', { className: 'steward-fd-cleanup-options' },
+        h('div', { className: 'steward-fd-cleanup-opt is-static' },
+          h('span', { className: 'steward-fd-radio', 'data-checked': 'true', 'aria-hidden': 'true' }),
+          '移入回收站；回收站失败时移入隔离区（可恢复）'
+        ),
+        h('button', {
+          type: 'button', className: 'steward-fd-cleanup-opt', role: 'checkbox', 'aria-checked': removeRecords ? 'true' : 'false',
+          onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); setRemoveRecords(!removeRecords) },
+        },
+          h('span', { className: 'steward-fd-check', 'data-checked': removeRecords ? 'true' : 'false', 'aria-hidden': 'true' }),
+          '同时清除对应任务记录'
+        )
+      ))
+
+      var hasCandidates = candidateList.length > 0
+      var tabs = hasQuarantine ? h('div', { className: 'steward-fd-cleanup-tabs', role: 'tablist', 'aria-label': '清理与隔离区' },
+        h('button', { type: 'button', role: 'tab', className: 'steward-fd-cleanup-tab', 'data-active': activeTab === 'files' ? 'true' : 'false', 'aria-selected': activeTab === 'files' ? 'true' : 'false', onClick: function () { setActiveTab('files') } }, hasCandidates ? '可清理 (' + candidateList.length + ')' : '可清理 (0)'),
+        h('button', { type: 'button', role: 'tab', className: 'steward-fd-cleanup-tab', 'data-active': activeTab === 'quarantine' ? 'true' : 'false', 'aria-selected': activeTab === 'quarantine' ? 'true' : 'false', onClick: function () { setActiveTab('quarantine') } }, '隔离区 (' + quarantineList.length + ')')
+      ) : null
+
+      var quarantineBytes = quarantineList.reduce(function (sum, item) { var value = Number(item.size); return sum + (isFinite(value) && value > 0 ? value : 0) }, 0)
+      var isQuarantineView = !isClear && activeTab === 'quarantine'
+      var titleText = isQuarantineView ? '隔离区文件' : (model.title || '')
+      var descText = isQuarantineView ? '隔离区文件可恢复到原下载位置；清空隔离区会永久删除且无法恢复。' : (model.description || '')
+      var statLabelText = isQuarantineView ? '隔离区可恢复文件' : (model.statLabel || '')
+      var statValueText = isQuarantineView ? quarantineList.length + ' 项 · ' + formatBytes(quarantineBytes) : (model.statValue || '')
+      var noteText = isQuarantineView
+        ? '只列出来自回收站回退的文件；恢复时若原位置已存在同名文件不会覆盖。'
+        : (model.note || '') + (removeRecords && hasCandidates ? ' 清除任务记录不会移走隔离区文件，可在「隔离区」恢复。' : '')
+      var confirmLabel = isQuarantineView
+        ? ('清空隔离区' + (quarantineList.length > 0 ? '（' + quarantineList.length + ' 项）' : ''))
+        : (isClear ? (model.actionLabel || '清任务记录') : (selectedIds.length > 0 ? '移入回收站并清理 ' + selectedIds.length + ' 项' : '请选择文件'))
+      var footerDisabled = isQuarantineView ? quarantineList.length === 0 : confirmDisabled
+
+      return h(React.Fragment, null,
+        h('style', { key: 'steward-cleanup-style' }, confirmCss),
+        h('div', {
+          key: 'steward-cleanup-dialog',
+          className: 'steward-fd-confirm-backdrop steward-fd-confirm steward-fd-cleanup-backdrop ' + themeClass,
+          onMouseDown: function (event) { if (event.target === event.currentTarget) { if (event.preventDefault) event.preventDefault(); props.onCancel() } },
+        },
+        h('div', {
+          ref: cardRef, className: 'steward-fd-cleanup-card', role: 'alertdialog', 'aria-modal': 'true',
+          style: anchorPos ? {
+            position: 'fixed', right: anchorPos.right + 'px', bottom: anchorPos.bottom + 'px',
+            maxHeight: anchorPos.maxHeight + 'px', maxWidth: 'calc(100vw - 20px)', margin: '0',
+          } : undefined,
+          'aria-labelledby': 'steward-fd-cleanup-title', 'aria-describedby': 'steward-fd-cleanup-desc',
+          'data-kind': model.kind || '', 'data-tone': isDanger ? 'danger' : 'neutral', tabIndex: -1, onKeyDown: onKeyDown,
+        },
+          h('div', { className: 'steward-fd-cleanup-head' },
+            h('span', { className: 'steward-fd-cleanup-glyph', 'data-tone': isDanger ? 'danger' : 'neutral', 'aria-hidden': 'true' }, isDanger ? h(TrashIcon, { size: 16 }) : h(ListMinusIcon, { size: 16 })),
+            h('h2', { id: 'steward-fd-cleanup-title', className: 'steward-fd-cleanup-title' }, titleText)
+          ),
+          h('p', { id: 'steward-fd-cleanup-desc', className: 'steward-fd-cleanup-desc' }, descText),
+          h('div', { className: 'steward-fd-cleanup-stat', 'data-tone': isDanger ? 'danger' : 'neutral' },
+            h('span', null, statLabelText),
+            h('b', null, statValueText)
+          ),
+          tabs,
+          rows,
+          options,
+          h('div', { className: 'steward-fd-cleanup-note' }, noteText),
+          h('div', { className: 'steward-fd-cleanup-actions' },
+            h('button', { ref: safeRef, type: 'button', className: 'steward-fd-cleanup-btn is-safe', onClick: props.onCancel }, isQuarantineView ? '关闭' : (model.safeLabel || '取消')),
+            h('button', { type: 'button', className: 'steward-fd-cleanup-btn is-ok' + (isDanger ? ' is-danger' : ''), disabled: footerDisabled, onClick: confirm }, confirmLabel)
+          )
+        )
+        )
+      )
+    }
 
     function isDarkUi() {
       try {
@@ -1149,6 +1527,8 @@ window.__ModuleLoader__.load({
       }, [moreOpen])
       var progressText = (Math.round(pct * 10) / 10) + '%'
       var statusLabel = STATUS_LABEL[task.status] || task.status
+      var isCleaned = !!(task.cleanedAt || task.cleanedBy === 'cleanup-used')
+      var showUsageBadge = isCleaned || task.usageState === 'used' || task.usageState === 'transferred'
       var completed = task.status === 'completed'
       var finishedFileMissing = completed && task.fileExists === false
       var finishedFileAvailable = completed && !finishedFileMissing
@@ -1276,6 +1656,16 @@ window.__ModuleLoader__.load({
         if (task.folder) panelItems.push(uiButton('p-folder', '文件夹', function () {
           if (canOpenFolder) props.onOpen(task, finishedFileAvailable && task.filePath ? 'reveal' : 'folder')
         }, { disabled: !canOpenFolder, title: folderHint }))
+        if (task.quarantineEntry) panelItems.push(uiButton('p-restore-quarantine', '恢复文件', function () {
+          props.onAction('quarantine-restore', task.quarantineEntry)
+        }, { listAction: true, busyKey: 'quarantine-restore:' + task.quarantineEntry, title: '从隔离区恢复到原下载位置（不覆盖同名文件）' }))
+        if (completed && task.fileExists !== false && task.filePath) {
+          if (task.usageState === 'used' || task.usageState === 'transferred') {
+            panelItems.push(uiButton('p-unmark-used', '取消标记', function () { props.onAction('unmark-used', task.id) }, { listAction: true, busyKey: 'unmark-used:' + task.id, title: '取消使用标记后，这个文件不会被「清理已使用文件」自动勾选' }))
+          } else {
+            panelItems.push(uiButton('p-mark-used', '标记已使用', function () { props.onAction('mark-used', task.id) }, { listAction: true, busyKey: 'mark-used:' + task.id, title: '标记为已使用：之后可从任务栏顶部一键清理仍留在下载目录的原文件' }))
+          }
+        }
         if (task.url) panelItems.push(uiButton('p-url', '复制链接', function () { props.onCopy(task.url) }))
         if (task.fileName) panelItems.push(uiButton('p-name', '复制文件名', function () { props.onCopy(task.fileName) }))
         panelItems.push(uiButton('p-remove', '移除记录', function () { props.onAction('remove', task.id) }, { danger: true, listAction: true, busyKey: 'remove:' + task.id, title: '从任务列表移除这条记录（不删除磁盘文件）' }))
@@ -1291,7 +1681,16 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'steward-fd-file', role: 'cell' },
             h('span', { className: 'steward-fd-file-fill', 'data-status': statusKey, 'data-storage': storageState, 'data-partial': pct > 0 && pct < 100 ? 'true' : 'false', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(pct * 10) / 10), 'aria-label': progressLabel, style: { width: pct + '%' } }),
-            h('span', { className: 'steward-fd-file-name' }, task.fileName || task.id)
+            showUsageBadge
+              ? h('span', {
+                  className: 'steward-fd-used-badge',
+                  'data-usage': isCleaned ? 'cleaned' : task.usageState,
+                  title: isCleaned
+                    ? (task.quarantineEntry ? '已清理：文件在隔离区，可恢复到原下载位置' : '已清理：文件已移出下载目录')
+                    : (task.usageState === 'transferred' ? '已转移：会出现在「清理已使用文件」候选中' : '已使用：会出现在「清理已使用文件」候选中'),
+                }, isCleaned ? '已清理' : (task.usageState === 'transferred' ? '已转移' : '已使用'))
+              : null,
+            h('span', { className: 'steward-fd-file-name' + ((task.usageState === 'used' || task.usageState === 'transferred') ? ' has-usage' : '') }, task.fileName || task.id)
           ),
           h('span', { className: 'steward-fd-pct', role: 'cell' }, progressText),
           h('span', { className: 'steward-fd-size', role: 'cell', title: metaText },
@@ -1380,6 +1779,7 @@ window.__ModuleLoader__.load({
       var currentDraft = typeof props.currentDraft === 'string' ? props.currentDraft : ''
       var feed = useTaskFeed()
       var tasks = feed.state.tasks
+      var quarantineEntries = Array.isArray(feed.state.quarantine) ? feed.state.quarantine : []
       var notice = feed.notice
       // Every fresh mount starts minimized. Expansion is session-local UI
       // state and must not be restored from localStorage on page startup.
@@ -1495,20 +1895,62 @@ window.__ModuleLoader__.load({
         setExpanded(next)
       }
 
-      function executeAction(action, id) {
-        var key = action === 'clear' ? 'clear' : action + ':' + id
+      function isListMutation(action) {
+        return action === 'clear' || action === 'cleanup-used' || action === 'quarantine-purge'
+      }
+
+      function executeAction(action, id, extra) {
+        var key = isListMutation(action) ? action : action + ':' + id
         var pending = busyRef.current
-        // Clearing walks the whole finished list on the server. Hold it while any
-        // mutation is in flight, and hold every list mutation while clearing.
+        // Clearing, cleaning or purging walks the finished list on the server.
+        // Hold it while any mutation is in flight, and hold every list mutation
+        // while one of these list-wide actions is running.
         if (pending[key] === true) return
-        if (action === 'clear' && Object.keys(pending).length > 0) return
-        if (action !== 'clear' && pending.clear === true) return
+        if (isListMutation(action) && Object.keys(pending).length > 0) return
+        if (!isListMutation(action) && (pending.clear === true || pending['cleanup-used'] === true || pending['quarantine-purge'] === true)) return
         var next = Object.assign({}, pending)
         next[key] = true
         busyRef.current = next
         setBusy(next)
         Promise.resolve()
-          .then(function () { return feed.act(action, id) })
+          .then(function () { return feed.act(action, id, extra) })
+          .then(function (body) {
+            if (action === 'cleanup-used' && body && body.cleanup) {
+              var cleanup = body.cleanup
+              var results = Array.isArray(cleanup.results) ? cleanup.results : []
+              var failed = Array.isArray(cleanup.failed) ? cleanup.failed : results.filter(function (item) { return item && item.ok === false })
+              var moved = Number(cleanup.count || 0)
+              if (failed.length > 0) {
+                var first = failed[0] || {}
+                var firstName = first.fileName || first.id || '部分文件'
+                var firstReason = first.error ? '（' + String(first.error) + '）' : ''
+                if (moved > 0) {
+                  feed.flash('已清理 ' + moved + ' 项，' + failed.length + ' 项未能清理：' + firstName + firstReason, 'error')
+                } else {
+                  feed.flash('未能清理：' + firstName + firstReason, 'error')
+                }
+                return
+              }
+              if (moved === 0) {
+                feed.flash('没有可清理项：文件可能已移动、被替换或已清理', 'error')
+                return
+              }
+              var quarantined = results.filter(function (item) { return item && item.ok === true && item.via === 'quarantine' }).length
+              var summary = '已清理 ' + moved + ' 项，释放 ' + formatBytes(Number(cleanup.bytes || 0))
+              if (quarantined > 0) summary += '；其中 ' + quarantined + ' 项在隔离区可恢复'
+              if (cleanup.truncated) summary += '；本次仅处理前 ' + Number(cleanup.limit || 0) + ' 项，剩余 ' + Math.max(0, Number(cleanup.total || 0) - moved - failed.length) + ' 项请再次清理'
+              feed.flash(summary, 'success')
+              return
+            }
+            if (action === 'quarantine-restore' && body) {
+              feed.flash('已恢复文件到原下载位置', 'success')
+              return
+            }
+            if (action === 'quarantine-purge' && body && body.purge) {
+              var purged = Number(body.purge.purged || 0)
+              feed.flash(purged > 0 ? '已清空隔离区，永久删除 ' + purged + ' 项' : '隔离区已经是空的', 'success')
+            }
+          })
           .catch(function () { /* notice is already surfaced by the hook */ })
           .then(function () {
             var after = Object.assign({}, busyRef.current)
@@ -1521,7 +1963,7 @@ window.__ModuleLoader__.load({
       function run(action, id, returnFocus) {
         var pending = busyRef.current
         if (action === 'cancel') {
-          if (pending.clear === true || pending['cancel:' + id] === true) return
+          if (pending.clear === true || pending['cleanup-used'] === true || pending['cancel:' + id] === true) return
           var cancelModel = cancelConfirmModel(tasks.find(function (item) { return item && item.id === id }))
           if (!cancelModel) return
           setConfirmDialog({ kind: 'cancel', id: id, model: cancelModel, returnFocus: returnFocus || null })
@@ -1535,6 +1977,14 @@ window.__ModuleLoader__.load({
           setConfirmDialog({ kind: 'clear', id: '', model: clearModel, returnFocus: returnFocus || trigger || null })
           return
         }
+        if (action === 'cleanup-used') {
+          if (Object.keys(pending).length > 0) return
+          var cleanupModel = cleanupConfirmModel(cleanupTasksOf(tasks), { quarantineCount: quarantineEntries.length })
+          if (!cleanupModel) return
+          var cleanupTrigger = typeof document !== 'undefined' ? document.activeElement : null
+          setConfirmDialog({ kind: 'cleanup-used', id: '', model: cleanupModel, returnFocus: returnFocus || cleanupTrigger || null })
+          return
+        }
         executeAction(action, id)
       }
 
@@ -1542,11 +1992,29 @@ window.__ModuleLoader__.load({
         setConfirmDialog(null)
       }
 
-      function confirmProceed() {
+      function confirmProceed(result) {
         if (!confirmDialog) return
         var approved = confirmDialog
         setConfirmDialog(null)
+        if (approved.kind === 'cleanup-used') {
+          var payload = result && typeof result === 'object' ? result : {}
+          executeAction('cleanup-used', '', { confirm: true, ids: Array.isArray(payload.ids) ? payload.ids : [], removeRecords: payload.removeRecords === true })
+          return
+        }
+        if (approved.kind === 'quarantine-clear') {
+          executeAction('quarantine-purge', '', { confirm: true })
+          return
+        }
         executeAction(approved.kind, approved.id)
+      }
+
+      function requestPurgeQuarantine() {
+        if (quarantineEntries.length === 0) return
+        var bytes = quarantineEntries.reduce(function (sum, item) { var value = Number(item.size); return sum + (isFinite(value) && value > 0 ? value : 0) }, 0)
+        var purgeModel = quarantineClearConfirmModel(quarantineEntries.length, bytes)
+        if (!purgeModel) return
+        var trigger = typeof document !== 'undefined' ? document.activeElement : null
+        setConfirmDialog({ kind: 'quarantine-clear', id: '', model: purgeModel, returnFocus: trigger || pillRef.current || null })
       }
 
       function openTask(task, what) {
@@ -1559,6 +2027,7 @@ window.__ModuleLoader__.load({
           .then(function (result) {
             rememberSecurity(result.res, result.body)
             if (!result.res.ok || !result.body || result.body.ok !== true) throw apiError(result)
+            if (what === 'file') feed.refresh()
             return true
           })
           // F-02: HTTP errors, body.ok:false and network rejections all land
@@ -1639,6 +2108,10 @@ window.__ModuleLoader__.load({
         problemRetry,
         problemDismiss
       ) : null
+      var noticeStrip = notice !== '' && !problem ? h('div', {
+        className: 'steward-fd-pill-notice', 'data-tone': feed.noticeTone === 'success' ? 'success' : 'error',
+        role: 'status', 'aria-live': 'polite', title: notice,
+      }, notice) : null
 
       if (tasks.length === 0) {
         // F-03: a first-load failure must stay visible and actionable even
@@ -1664,28 +2137,80 @@ window.__ModuleLoader__.load({
             )
           )
         }
-        if (feed.state.loaded !== true || notice === '') return null
+        if (feed.state.loaded !== true || notice === '' || quarantineEntries.length > 0) return null
+        var noticeSuccess = feed.noticeTone === 'success'
         return h('div', {
           className: 'steward-fd-pill ' + themeClass,
           'data-expanded': 'false',
           'data-notice': 'true',
+          'data-notice-tone': noticeSuccess ? 'success' : 'error',
           role: 'status', 'aria-live': 'polite',
-          style: Object.assign({
+          style: Object.assign(noticeSuccess ? {} : {
             backgroundImage: 'linear-gradient(0deg, var(--steward-red-soft), var(--steward-red-soft))',
           }, composerCardWidth > 0 ? { width: Math.round(composerCardWidth * 0.95) + 'px' } : {}),
           title: notice,
         },
           h('style', null, css),
           h('div', { className: 'steward-fd-head', style: { cursor: 'default', background: 'transparent' }, onMouseDown: noFocus },
-            h('span', { className: 'steward-fd-warn-badge' }, '!'),
-            h('span', { className: 'steward-fd-notice-text' }, '下载服务不可用 · ' + notice)
+            h('span', { className: 'steward-fd-warn-badge', 'data-tone': noticeSuccess ? 'success' : 'error' }, noticeSuccess ? '✓' : '!'),
+            h('span', { className: 'steward-fd-notice-text' }, notice)
           )
+        )
+      }
+
+      if (tasks.length === 0 && quarantineEntries.length > 0) {
+        var quarantineTotalBytes = quarantineEntries.reduce(function (sum, item) { var value = Number(item.size); return sum + (isFinite(value) && value > 0 ? value : 0) }, 0)
+        var quarantinePillTitle = '隔离区有 ' + quarantineEntries.length + ' 项文件（' + formatBytes(quarantineTotalBytes) + '），点击打开恢复或清空'
+        return h(React.Fragment, null,
+          h('div', {
+            ref: pillRef, className: 'steward-fd-pill ' + themeClass,
+            'data-expanded': 'false', 'data-notice': notice !== '' ? 'true' : 'false', 'data-problem': 'false',
+            style: composerCardWidth > 0 ? { width: Math.round(composerCardWidth * 0.95) + 'px' } : undefined,
+            role: 'status', 'aria-live': 'polite', title: quarantinePillTitle, onMouseDown: noFocus,
+          },
+            h('style', null, css),
+            h('div', { className: 'steward-fd-head steward-fd-quarantine-head', onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); run('cleanup-used', '') }, onMouseDown: noFocus },
+              h('span', { className: 'steward-fd-quarantine-count', title: '隔离区有 ' + quarantineEntries.length + ' 项可恢复文件', 'aria-label': '隔离区有 ' + quarantineEntries.length + ' 项可恢复文件' },
+                h('i', { className: 'steward-fd-led', 'aria-hidden': 'true' }), '隔离区 ' + quarantineEntries.length),
+              h('span', { className: 'steward-fd-head-actions' },
+                h('button', {
+                  key: 'cleanup-used', type: 'button', className: 'steward-fd-cleanup-used',
+                  title: quarantinePillTitle, 'aria-label': quarantinePillTitle,
+                  onClick: function (event) { if (event.stopPropagation) event.stopPropagation(); if (event.preventDefault) event.preventDefault(); run('cleanup-used', '') },
+                }, h(TrashIcon))
+              )
+            ),
+            noticeStrip
+          ),
+          portalToBody(confirmDialog
+            ? (confirmDialog.kind === 'clear' || confirmDialog.kind === 'cleanup-used'
+                ? h(StewardCleanupDialog, {
+                    key: 'cleanup-dialog-' + confirmDialog.kind, anchorRef: pillRef,
+                    model: confirmDialog.model, themeClass: themeClass, returnFocus: confirmDialog.returnFocus || null, onCancel: dismissConfirm, onConfirm: confirmProceed,
+                    busy: busy, quarantine: quarantineEntries, onQuarantineRestore: function (entryId) { executeAction('quarantine-restore', entryId) }, onQuarantinePurge: requestPurgeQuarantine,
+                  })
+                : h(StewardConfirm, {
+                    model: confirmDialog.model, themeClass: themeClass, returnFocus: confirmDialog.returnFocus || null, onCancel: dismissConfirm, onConfirm: confirmProceed,
+                  }))
+            : null)
         )
       }
 
       var active = tasks.filter(function (task) { return ACTIVE_STATUS[task.status] === true })
       var running = active.filter(function (task) { return RUNNING_STATUS[task.status] === true })
       var finished = tasks.filter(function (task) { return TERMINAL_STATUS[task.status] === true })
+      var cleanupCandidates = cleanupTasksOf(tasks)
+      var cleanupBytes = cleanupCandidates.reduce(function (sum, task) {
+        var value = Number(task.cleanupSize)
+        if (!isFinite(value) || value < 0) value = Number(task.size) || Number(task.received) || 0
+        return sum + value
+      }, 0)
+      var cleanupTitle = cleanupCandidates.length > 0
+        ? '清理已使用文件（' + cleanupCandidates.length + ' 项 · ' + formatBytes(cleanupBytes) + '）'
+        : (quarantineEntries.length > 0
+          ? '隔离区有 ' + quarantineEntries.length + ' 项可恢复文件 · 点击查看恢复或清空'
+          : '清理已使用文件（暂无可清理文件：先打开文件或在任务行标记已使用）')
+      var cleanupButtonEmpty = cleanupCandidates.length === 0 && quarantineEntries.length === 0
       var filteredTasks = filterTasks(tasks, searchText, statusFilter)
       var displayedTasks = sortTasksForDisplay(filteredTasks)
       var headline = headlineTasks(tasks)
@@ -1754,19 +2279,53 @@ window.__ModuleLoader__.load({
             h('span', { className: 'steward-fd-stat is-done', title: completed + ' 个已完成', 'aria-label': completed + ' 个已完成' }, h('i', { className: 'steward-fd-led', 'aria-hidden': 'true' }), completed),
             failed > 0 ? h('span', { className: 'steward-fd-stat is-bad', title: failed + ' 个失败', 'aria-label': failed + ' 个失败' }, h('i', { className: 'steward-fd-led', 'aria-hidden': 'true' }), failed) : null
           ),
-          notice === '' ? null : h('span', { className: 'steward-fd-warn-badge', title: notice, 'aria-label': notice, role: 'status' }, '!'),
-          finished.length > 0
+          notice === '' ? null : h('span', { className: 'steward-fd-warn-badge', 'data-tone': feed.noticeTone === 'success' ? 'success' : 'error', title: notice, 'aria-label': notice, role: 'status' }, feed.noticeTone === 'success' ? '✓' : '!'),
+          h('span', { className: 'steward-fd-head-actions' },
+            finished.length > 0
               ? h('button', {
                   key: 'clear', type: 'button', className: 'steward-fd-clear',
                   disabled: pendingCount > 0,
-                  title: '清理界面：移除 ' + finished.length + ' 条已结束任务记录（不删除文件）',
-                'aria-label': '清理界面：清除已结束任务记录',
-                onClick: function (event) { if (event.stopPropagation) event.stopPropagation(); event.preventDefault(); run('clear', '') },
-              }, h(TrashIcon))
-            : null,
+                  title: '清任务记录（不删除文件）',
+                  'aria-label': '清任务记录（不删除文件）',
+                  onClick: function (event) { if (event.stopPropagation) event.stopPropagation(); event.preventDefault(); run('clear', '') },
+                }, h(ListMinusIcon))
+              : null,
+            finished.length > 0
+              ? h('button', {
+                  key: 'cleanup-used', type: 'button',
+                  className: 'steward-fd-cleanup-used' + (cleanupButtonEmpty ? ' is-empty' : ''),
+                  'data-cleanup-empty': cleanupCandidates.length === 0 ? 'true' : 'false',
+                  disabled: pendingCount > 0,
+                  'aria-disabled': cleanupButtonEmpty ? 'true' : undefined,
+                  title: cleanupTitle,
+                  'aria-label': cleanupTitle,
+                  onClick: function (event) {
+                    if (event.stopPropagation) event.stopPropagation()
+                    if (event.preventDefault) event.preventDefault()
+                    if (cleanupButtonEmpty) { feed.flash('暂无可清理的已使用文件：先在任务行打开或标记已使用'); return }
+                    run('cleanup-used', '')
+                  },
+                }, h(TrashIcon))
+              : (quarantineEntries.length > 0
+                ? h('button', {
+                    key: 'quarantine-cleanup-used', type: 'button',
+                    className: 'steward-fd-cleanup-used',
+                    'data-cleanup-empty': cleanupCandidates.length === 0 ? 'true' : 'false',
+                    disabled: pendingCount > 0,
+                    title: cleanupTitle,
+                    'aria-label': cleanupTitle,
+                    onClick: function (event) {
+                      if (event.stopPropagation) event.stopPropagation()
+                      if (event.preventDefault) event.preventDefault()
+                      run('cleanup-used', '')
+                    },
+                  }, h(TrashIcon))
+                : null)
+          ),
           h('span', { className: 'steward-fd-chevron', 'aria-hidden': 'true' }, h(Chevron))
         ),
         problemStrip,
+        noticeStrip,
         expanded
           ? h('div', { className: 'steward-fd-body', id: 'steward-fd-body' },
               h('div', { className: 'steward-fd-tools', role: 'search' },
@@ -1811,16 +2370,25 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'steward-fd-foot-affix steward-fd-foot-suffix' }, '托管')
                 ),
                 h('span', { className: 'steward-fd-foot-right' },
-                  h('span', { className: 'steward-fd-foot-note' }, '清理仅移除界面记录，不删除磁盘文件'),
+                  h('span', { className: 'steward-fd-foot-note' }, '清任务记录不删文件；清理后移入回收站，失败回退隔离区可恢复'),
                   feed.state.version ? h('span', { className: 'steward-fd-version', title: 'dsh-dl-steward 插件版本' }, 'v' + feed.state.version) : null
                 )
               )
             )
           : null
         ),
-        confirmDialog ? h(StewardConfirm, {
-          model: confirmDialog.model, themeClass: themeClass, returnFocus: confirmDialog.returnFocus || null, onCancel: dismissConfirm, onConfirm: confirmProceed,
-        }) : null
+        portalToBody(confirmDialog
+          ? (confirmDialog.kind === 'clear' || confirmDialog.kind === 'cleanup-used'
+              ? h(StewardCleanupDialog, {
+                  key: 'cleanup-dialog-' + confirmDialog.kind,
+                  anchorRef: pillRef,
+                  model: confirmDialog.model, themeClass: themeClass, returnFocus: confirmDialog.returnFocus || null, onCancel: dismissConfirm, onConfirm: confirmProceed,
+                  busy: busy, quarantine: quarantineEntries, onQuarantineRestore: function (entryId) { executeAction('quarantine-restore', entryId) }, onQuarantinePurge: requestPurgeQuarantine,
+                })
+              : h(StewardConfirm, {
+                  model: confirmDialog.model, themeClass: themeClass, returnFocus: confirmDialog.returnFocus || null, onCancel: dismissConfirm, onConfirm: confirmProceed,
+                }))
+          : null)
       )
     }
 
@@ -3150,13 +3718,13 @@ window.__ModuleLoader__.load({
       )
       // The confirmation dialog is a sibling of the page node so the page can
       // be marked inert/aria-hidden while the alertdialog keeps focus.
-      return h(React.Fragment, null, pageNode, sslConfirm ? h(StewardConfirm, {
+      return h(React.Fragment, null, pageNode, portalToBody(sslConfirm ? h(StewardConfirm, {
           model: { kind: 'ssl', tone: 'danger', title: '关闭 HTTPS 证书校验？', description: '关闭后会降低连接安全性，可能被中间人劫持流量。确定要关闭吗？', safeLabel: '保持开启', actionLabel: '关闭校验' },
           themeClass: darkTheme ? 'steward-fd-dark' : 'steward-fd-light',
           get returnFocus() { return typeof document !== 'undefined' ? document.getElementById('steward-setting-verifySsl') : null },
           onCancel: function () { setSslConfirm(false) },
           onConfirm: function () { setSslConfirm(false); setField('verifySsl', false) },
-        }) : null)
+        }) : null))
     }
 
     function mount(ctx, slotName, registration, component) {
@@ -3206,7 +3774,11 @@ window.__ModuleLoader__.load({
       sortTasksForDisplay: sortTasksForDisplay,
       cancelConfirmModel: cancelConfirmModel,
       clearConfirmModel: clearConfirmModel,
+      cleanupConfirmModel: cleanupConfirmModel,
+      quarantineClearConfirmModel: quarantineClearConfirmModel,
+      cleanupTasksOf: cleanupTasksOf,
       StewardConfirm: StewardConfirm,
+      StewardCleanupDialog: StewardCleanupDialog,
       headlineTasks: headlineTasks,
       taskTransferMetrics: taskTransferMetrics,
       overallDownloadPercent: overallDownloadPercent,

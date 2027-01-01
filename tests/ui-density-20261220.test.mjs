@@ -49,9 +49,10 @@ test('顶栏状态计数去边框去底色只留彩色圆点数字，清理始�
   assert.ok(source.includes('.steward-fd-pill .steward-fd-stat.is-active{color:var(--steward-blue);background:transparent}'))
   assert.ok(source.includes('.steward-fd-pill .steward-fd-stat.is-done{color:var(--steward-green);background:transparent}'))
   assert.ok(source.includes('.steward-fd-pill .steward-fd-stat.is-bad{color:var(--steward-red);background:transparent}'))
-  assert.ok(source.includes('.steward-fd-pill .steward-fd-clear{display:inline-flex;align-items:center;justify-content:center;gap:0;flex:0 0 auto;width:20px;min-width:20px;height:20px;margin:0;padding:0;border:0;border-radius:0;background:transparent;'), '各宽度共用透明 20px 线稿图标热区')
-  assert.ok(source.includes('.steward-fd-pill .steward-fd-clear:hover{color:var(--steward-red);background:transparent;border-color:transparent}'), '悬停只换线色，不恢复框和底色')
-  assert.doesNotMatch(source, /steward-fd-clear-label/, '清理按钮不再显示文字')
+  assert.ok(source.includes('.steward-fd-pill .steward-fd-clear, .steward-fd-pill .steward-fd-cleanup-used{display:inline-flex;align-items:center;justify-content:center;gap:0;flex:0 0 auto;width:20px;min-width:20px;height:20px;margin:0;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--steward-muted);'), '各宽度共用 20px 图标按钮热区')
+  assert.ok(source.includes('.steward-fd-pill .steward-fd-clear:hover{color:var(--steward-text);background:var(--steward-control-bg);border-color:var(--steward-control-border)}'), '清任务记录悬停保持中性色')
+  assert.ok(source.includes('.steward-fd-pill .steward-fd-cleanup-used{color:var(--steward-red)}'), '清理已使用文件使用红色图标')
+  assert.doesNotMatch(source, /steward-fd-clear-label/, '按钮不再显示文字')
 })
 
 test('页脚使用清晰的透明单线下载图标，极窄宽度下完整保留品牌署名', () => {

@@ -102,7 +102,7 @@ test('点击任务行任意位置即可展开和收起详情；按钮阻止冒�
 
   // 已完成任务的展开区：移除记录在复制文件名之后，中间不再被弹性空白隔开。
   const labels = walk(panel).filter((node) => node.type === 'button').map(text)
-  assert.deepEqual(labels, ['换源', '取消', '打开', '文件夹', '复制链接', '复制文件名', '移除记录'])
+  assert.deepEqual(labels, ['换源', '取消', '打开', '文件夹', '标记已使用', '复制链接', '复制文件名', '移除记录'])
   assert.equal(labels.indexOf('移除记录'), labels.indexOf('复制文件名') + 1)
   // 移除记录是带红色细边框的危险操作，不再用透明边框；仍紧邻复制文件名，不靠 margin-left:auto 推远。
   assert.match(source, /\.steward-fd-pill \.steward-fd-more \.steward-fd-act-p-remove\{border-color:var\(--steward-red-border\);background:transparent\}/)
@@ -349,4 +349,31 @@ test('未展开任务行用进度条颜色与灰度区分本机是否还有文�
   assert.match(source, /--steward-fill-missing:rgba\(148,163,184,\.17\)/)
   assert.match(source, /--steward-fill-missing:rgba\(100,116,139,\.14\)/)
   assert.match(source, /\.steward-fd-pill \.steward-fd-row \.steward-fd-file-fill\[data-storage="missing"\]\{[^}]*background:var\(--steward-fill-missing\)[^}]*box-shadow:none/)
+})
+
+test('已完成文件在更多面板提供标记/取消已使用入口，供顶部一键清理筛选候选', () => {
+  state.moreOpen = true
+  const calls = []
+  const stop = () => ({ stopPropagation() {} })
+  const props = (task) => taskProps({ task, onAction: (...args) => calls.push(args) })
+  let tree = TaskRow(props({ ...completedTask, fileExists: true, usageState: '' }))
+  let nodes = walk(tree)
+  const mark = nodes.find((node) => hasClass(node, 'steward-fd-act-p-mark-used'))
+  assert.ok(mark, '未标记的已完成文件显示标记入口')
+  assert.equal(text(mark), '标记已使用')
+  mark.props.onClick(stop())
+  assert.deepEqual(calls, [['mark-used', 'task-1']])
+
+  calls.length = 0
+  tree = TaskRow(props({ ...completedTask, fileExists: true, usageState: 'used' }))
+  nodes = walk(tree)
+  const unmark = nodes.find((node) => hasClass(node, 'steward-fd-act-p-unmark-used'))
+  assert.ok(unmark, '已标记文件显示取消标记入口')
+  assert.equal(text(unmark), '取消标记')
+  unmark.props.onClick(stop())
+  assert.deepEqual(calls, [['unmark-used', 'task-1']])
+
+  tree = TaskRow(props({ ...completedTask, fileExists: false, usageState: '' }))
+  nodes = walk(tree)
+  assert.equal(nodes.find((node) => hasClass(node, 'steward-fd-act-p-mark-used')), undefined, '文件已丢失时不再提供标记入口')
 })

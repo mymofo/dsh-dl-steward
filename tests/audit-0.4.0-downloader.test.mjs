@@ -914,7 +914,7 @@ test('REL-06 exports isTerminalStatus and FINISHED_TASK_STATUSES including skipp
 // ---------------------------------------------------------------------------
 async function trySymlinkFile(target, link) {
   try { await fsp.symlink(target, link, 'file') } catch (error) {
-    if (process.platform === 'win32' && ['EPERM', 'EACCES', 'UNKNOWN', 'ENOSYS'].includes(error.code)) return false
+    if (process.platform === 'win32' && ['EPERM', 'EACCES', 'EBADF', 'UNKNOWN', 'ENOSYS'].includes(error.code)) return false
     throw error
   }
   return true
