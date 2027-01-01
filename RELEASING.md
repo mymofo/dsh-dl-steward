@@ -2,6 +2,17 @@
 
 面向维护者。`dsh-dl-steward` 有三个对外交付面：GitHub 源码、npm 包、DSH 插件市场条目。每次发布要保证三处的版本、能力说明与 `CHANGELOG.md` 一致。
 
+## 0.5.2 发布快照（2027-01-01）
+
+| 位置 | 版本 / 状态 |
+| --- | --- |
+| 源码 | `0.5.2`，发布提交 `17d9b2316ef10753a4363971c67e24f1fa848311`，默认分支 `main`；清理统一合并为 400px 宽“清理”卡片（352px 固定高度、文件删除列表滚动、全选与“清理记录”勾选框），回收站只展示下载管家清理的条目并支持恢复/单条彻底删除/一键清理；任务行去序号、状态文字与图标居中、极窄宽度 9 种 SVG 状态图标；回收站恢复回原下载位置的任务自动改回“已使用”，不再计入任务清理；接管 DSH 对话/插件下载完成后自动清理原下载记录 |
+| GitHub `main` | 发布提交 `17d9b2316ef10753a4363971c67e24f1fa848311`；标签 `v0.5.2`（标签对象 `e16d30ad9d24b9a9e748991f03e82b03c11ea427`）指向该提交 |
+| npm | `dsh-dl-steward@0.5.2`，registry `https://registry.npmjs.org/`，`access: public`，npm `latest`；48 个文件，1,820,559 字节解包大小，SHA-512 integrity `sha512-egJZjgfSh9lNg1DgJzez5yP7s3SMSVmjvApRNgJr1ND6iuxmbKQxTkQE/DeU/ftUJc7ereiGifzU9MpM0LGcdg==`，SHA-1 shasum `db29776a860eea61eb8c3e2a786f905adcda8982`，SHA-256 `4bc4cfe4491bb0513ad22f13cc4d1d087e7327201a5831bfac279e02180d8061` |
+| GitHub Release | [`v0.5.2`](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.5.2) 已发布并设为 Latest（Release ID `506632624`）；正文取自仓库 `CHANGELOG.md` 的 `0.5.2` 节并与之一致 |
+| 本地验收 | 全量 Node 回归 **375 项：374 通过、1 项环境性跳过、0 失败**；npm tarball 解包后 `package.json`、`client.js`、`index.js`、`lib/downloader.js`、中英文 README 与 `CHANGELOG.md` 均与仓库发布提交一致；本机 DSH 副本已同步 `0.5.2` |
+| 插件市场 | 此前收录申请未在本轮重复提交；未核实市场上架状态，不把申请当作已收录 |
+
 ## 0.4.5 发布快照（2026-12-22）
 
 | 位置 | 版本 / 状态 |
