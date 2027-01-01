@@ -2,6 +2,16 @@
 
 All notable changes to `dsh-dl-steward`. This file is kept concise; older detailed notes are available in the repository history.
 
+## 0.5.1 — 2027-01-01
+
+### Fixed
+- **Watt Toolkit 等 Hosts 模式导致的误拦截**：系统 hosts 把公网域名映射到 `127.0.0.1` 时，下载管家默认通过可信 DNS-over-HTTPS（`doh.pub` / `dns.alidns.com`）回退查询公网地址；仅接受通过既有公网策略校验的地址并固定使用，真正指向本机/内网的目标仍被 `STEWARD_URL_BLOCKED` 拒绝。可用 `STEWARD_DOH_FALLBACK=0` 关闭，`STEWARD_DOH_ENDPOINTS` 自定义端点。
+- **GitHub 归档链接补充官方 codeload 线路**：`github.com/OWNER/REPO/archive/refs/{heads|tags}/...` 自动附带等价官方 `codeload.github.com` 候选线路，避免 `github.com` 直连慢或超时时建包下载失败。
+
+### Verification
+- 新增 DoH 回退单测与真实 DoH 解析验证，并用原失败链接完成端到端下载。
+- 全量 Node 回归 **367 项：366 通过、1 项环境性跳过、0 失败**。
+
 ## 0.5.0 — 2027-01-01
 
 ### Fixed

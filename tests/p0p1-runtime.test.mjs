@@ -39,7 +39,10 @@ test('github plan: ordered, normalized, release-only and preserves official last
   assert.deepEqual(buildGitHubMirrorPlan(original, ['https://m1.example/', 'https://m2.example/base']), [
     'https://m1.example/' + original, 'https://m2.example/base/' + original, original,
   ])
-  assert.deepEqual(buildGitHubMirrorPlan('https://github.com/owner/repo/archive/refs/heads/main.zip', ['https://m1.example/']), [])
+  assert.deepEqual(buildGitHubMirrorPlan('https://github.com/owner/repo/archive/refs/heads/main.zip', ['https://m1.example/']), [
+    'https://codeload.github.com/owner/repo/zip/refs/heads/main',
+    'https://github.com/owner/repo/archive/refs/heads/main.zip',
+  ])
   assert.deepEqual(buildGitHubMirrorPlan(original, ''), [original])
 })
 
