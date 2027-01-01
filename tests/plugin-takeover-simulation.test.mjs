@@ -63,7 +63,10 @@ test('plugin download takeover simulation: five install specs are downloaded by 
   const originalCalls = []
   const pluginManager = {
     async installBundle(spec, options) {
-      originalCalls.push({ spec, options })
+      const task = manager.list().find((item) => item.filePath === spec)
+      originalCalls.push({
+        spec, options, task, payload: await fsp.readFile(spec),
+      })
       return { ok: true, installedFrom: spec }
     },
   }
@@ -92,7 +95,8 @@ test('plugin download takeover simulation: five install specs are downloaded by 
     const installOptions = { requestId: 'plugin-takeover-simulation-' + (index + 1) }
     if (item.direct) installOptions.integrity = sri('sha512', item.payload)
     const result = await pluginManager.installBundle(item.requested, installOptions)
-    const task = manager.list().at(-1)
+    const installed = originalCalls.at(-1)
+    const task = installed.task
     const expectedPath = result.stewardTakeover.localPath
     assert.equal(result.ok, true)
     assert.equal(result.stewardTakeover.original, item.requested)
@@ -100,11 +104,14 @@ test('plugin download takeover simulation: five install specs are downloaded by 
     assert.equal(path.dirname(expectedPath), cacheDir)
     assert.notEqual(path.basename(expectedPath), path.basename(item.tarballPath), 'cache name must be a content-addressed, collision-free key')
     assert.ok(path.basename(expectedPath).endsWith('.tgz'))
-    assert.equal(originalCalls.at(-1).spec, expectedPath, 'original installer must receive Steward cache path')
-    assert.equal(originalCalls.at(-1).options.requestId, 'plugin-takeover-simulation-' + (index + 1))
+    assert.equal(installed.spec, expectedPath, 'original installer must receive Steward cache path')
+    assert.equal(installed.options.requestId, 'plugin-takeover-simulation-' + (index + 1))
     assert.equal(task.status, 'completed')
     assert.equal(task.filePath, expectedPath)
-    assert.deepEqual(await fsp.readFile(expectedPath), item.payload, 'cached tarball bytes must match simulated registry payload')
+    assert.deepEqual(installed.payload, item.payload, 'cached tarball bytes must match simulated registry payload')
+    assert.equal(await fsp.readFile(expectedPath).then(() => true, (error) => error.code), 'ENOENT',
+      'tarball must be auto-deleted once the installer finishes extracting it')
+    assert.equal(manager.list().length, 0, 'plugin_manager download records must be auto-cleaned')
     evidence.push({
       run: index + 1,
       requested: item.requested,
@@ -114,7 +121,6 @@ test('plugin download takeover simulation: five install specs are downloaded by 
       size: task.size,
     })
   }
-  assert.equal(manager.list().length, 5)
   assert.equal(originalCalls.length, 5)
   assert.equal(evidence.length, 5)
   console.log('PLUGIN_TAKEOVER_SIMULATION ' + JSON.stringify(evidence))

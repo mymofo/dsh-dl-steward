@@ -21,7 +21,7 @@ const fakeReact = {
   useMemo(fn) { return fn() },
 }
 const plugin = definition.factory((name) => name === 'react' ? fakeReact : {})
-const { TaskRow, buildHeadlineRail, headlineTasks } = plugin.__testing
+const { TaskRow, buildHeadlineRail, headlineTasks, taskCleanupTasksOf } = plugin.__testing
 const source = await fsp.readFile(new URL('../client.js', import.meta.url), 'utf8')
 
 function walk(node, output = []) {
@@ -62,6 +62,32 @@ function taskProps(overrides = {}) {
     ...overrides,
   }
 }
+
+test('回收站恢复回原下载位置的文件在任务列表显示已使用，不再显示已清理', () => {
+  state.moreOpen = false
+  const restoredTask = {
+    ...completedTask,
+    fileExists: true,
+    usageState: 'used',
+    cleanedAt: '2027-01-01T00:00:00.000Z',
+    cleanedBy: 'cleanup-used',
+    cleanedResult: 'recycle',
+  }
+  const nodes = walk(TaskRow(taskProps({ task: restoredTask })))
+  const badge = nodes.find((node) => hasClass(node, 'steward-fd-used-badge'))
+  assert.ok(badge)
+  assert.equal(text(badge), '已使用')
+  assert.equal(badge.props['data-usage'], 'used')
+  assert.match(badge.props.title, /已从回收站恢复到原下载位置/)
+  assert.equal(taskCleanupTasksOf([restoredTask]).length, 0, '已恢复到磁盘的文件不进入上方任务清理候选')
+
+  const cleanedGone = { ...completedTask, fileExists: false, usageState: 'used', cleanedAt: '2027-01-01T00:00:00.000Z', cleanedBy: 'cleanup-used', cleanedResult: 'recycle' }
+  const goneNodes = walk(TaskRow(taskProps({ task: cleanedGone })))
+  const goneBadge = goneNodes.find((node) => hasClass(node, 'steward-fd-used-badge'))
+  assert.equal(text(goneBadge), '已清理')
+  assert.equal(goneBadge.props['data-usage'], 'cleaned')
+  assert.equal(taskCleanupTasksOf([cleanedGone]).length, 1, '文件确实不在磁盘的已清理任务仍可由任务清理移除')
+})
 
 test('点击任务行任意位置即可展开和收起详情；按钮阻止冒泡，移除记录紧跟复制文件名', () => {
   state.moreOpen = false
@@ -169,7 +195,7 @@ test('状态计数与操作按钮始终贴右，下载中的圆环闪烁只用�
   const orbAt = headSource.indexOf("className: 'steward-fd-orb'")
   const railAt = headSource.indexOf('buildHeadlineRail(headline')
   const statsAt = headSource.indexOf("className: 'steward-fd-stats'")
-  const clearAt = headSource.indexOf("className: 'steward-fd-clear'")
+  const clearAt = headSource.indexOf("className: 'steward-fd-cleanup-used'")
   const chevronAt = headSource.indexOf("className: 'steward-fd-chevron'")
   assert.ok(orbAt >= 0 && orbAt < railAt && railAt < statsAt && statsAt < clearAt && clearAt < chevronAt)
   assert.match(source, /\[data-mode="running"\] \.steward-fd-orb\{animation:steward-orb-blink/)

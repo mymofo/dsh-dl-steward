@@ -320,6 +320,9 @@ test('REL-02 waiting_network recovery budget is bounded by total recoveries and 
   await new Promise((resolve) => probe.close(resolve))
   const root = await tempRoot()
   const manager = makeManager(root, { networkRetryIntervalMs: 100, maxRetries: 0, networkMaxRecoveries: 2, networkRecoveryWindowMs: 60000, requestTimeoutMs: 800 })
+  // The manager's progress timers and wait() timer are deliberately unref'd; keep the
+  // test runner's event loop alive while this test waits on an offline task.
+  const keepAlive = setInterval(() => {}, 1000)
   let srv = null
   try {
     const task = manager.submit(`http://127.0.0.1:${port}/bounded.bin`, { name: 'bounded.bin' })
@@ -341,7 +344,7 @@ test('REL-02 waiting_network recovery budget is bounded by total recoveries and 
     assert.equal(resumed.tasks[0].status, 'completed', JSON.stringify(resumed.tasks[0]))
     assert.deepEqual(await fsp.readFile(resumed.tasks[0].filePath), payload)
     assert.ok(resumed.tasks[0].attempts > attemptsAtFailure)
-  } finally { manager.dispose(); if (srv) await new Promise((resolve) => { srv.closeAllConnections?.(); srv.close(resolve) }) }
+  } finally { clearInterval(keepAlive); manager.dispose(); if (srv) await new Promise((resolve) => { srv.closeAllConnections?.(); srv.close(resolve) }) }
 })
 
 test('REL-02 waiting_network recovery window bounds auto-recovery even with a high count budget', async () => {
@@ -351,6 +354,7 @@ test('REL-02 waiting_network recovery window bounds auto-recovery even with a hi
   await new Promise((resolve) => probe.close(resolve))
   const root = await tempRoot()
   const manager = makeManager(root, { networkRetryIntervalMs: 100, maxRetries: 0, networkMaxRecoveries: 1000, networkRecoveryWindowMs: 250, requestTimeoutMs: 800 })
+  const keepAlive = setInterval(() => {}, 1000)
   try {
     const task = manager.submit(`http://127.0.0.1:${port}/window.bin`, { name: 'window.bin' })
     const result = await manager.wait(task.id, 5000)
@@ -359,7 +363,7 @@ test('REL-02 waiting_network recovery window bounds auto-recovery even with a hi
     assert.equal(final.status, 'failed', JSON.stringify(final))
     assert.equal(final.errorCode, 'STEWARD_NETWORK_UNAVAILABLE')
     assert.equal(final.diagnostics.networkRecoveryExhausted, true)
-  } finally { manager.dispose() }
+  } finally { clearInterval(keepAlive); manager.dispose() }
 })
 
 // ---------------------------------------------------------------------------

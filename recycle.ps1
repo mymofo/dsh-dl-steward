@@ -46,7 +46,14 @@ public static class StewardRecycleBin
 
 $paths = @()
 if ($ListFile) {
-  $paths = @(Get-Content -LiteralPath $ListFile -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { [string]$_ })
+  $rawList = Get-Content -LiteralPath $ListFile -Raw -Encoding UTF8
+  $parsedList = $rawList | ConvertFrom-Json
+  foreach ($item in @($parsedList)) {
+    if ($null -ne $item) {
+      $entry = [string]$item
+      if ($entry -ne '') { $paths += $entry }
+    }
+  }
 } elseif ($Path) {
   $paths = @($Path)
 } else {

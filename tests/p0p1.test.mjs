@@ -344,6 +344,11 @@ test('storage/API: folder confinement, single writer lock, CSRF, origin, structu
     const final = (await manager.wait(one.tasks[0].id, 10000)).tasks[0]
     assert.equal(final.status, 'completed', JSON.stringify(final))
     assert.deepEqual(await fsp.readFile(final.filePath), payload)
+    const selective = await fetch(api.url + '/dl-steward/tasks/action', { method: 'POST', headers: { 'content-type': 'application/json', 'x-steward-csrf': 'test-csrf-token' }, body: JSON.stringify({ action: 'clear', ids: [final.id] }) })
+    const selectiveBody = await selective.json()
+    assert.equal(selective.status, 200, JSON.stringify(selectiveBody))
+    assert.equal(selectiveBody.removed, 0, '任务清理不得删除仍在磁盘的已完成任务')
+    assert.equal(manager.list().length, 1); assert.equal(fs.existsSync(final.filePath), true)
     const clear = await fetch(api.url + '/dl-steward/tasks/action', { method: 'POST', headers: { 'content-type': 'application/json', 'x-steward-csrf': 'test-csrf-token' }, body: JSON.stringify({ action: 'clear' }) })
     assert.equal(clear.status, 200, await clear.clone().text()); assert.equal((await clear.json()).ok, true)
     assert.equal(manager.list().length, 0); assert.equal(fs.existsSync(final.filePath), true)

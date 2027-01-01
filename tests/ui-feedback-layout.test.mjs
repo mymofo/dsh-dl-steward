@@ -10,7 +10,7 @@ const source = fs.readFileSync(path.join(root, 'client.js'), 'utf8')
 test('任务列表始终预留滚动条槽位，展开更多导致内容溢出时列宽不跳动', () => {
   const scrollRule = source.match(/\.steward-fd-pill \.steward-fd-scroll\{([^}]*)\}/)
   assert.ok(scrollRule, '缺少任务列表滚动容器规则')
-  assert.match(scrollRule[1], /overflow-y:auto/)
+  assert.match(scrollRule[1], /overflow-y:scroll/)
   assert.match(scrollRule[1], /scrollbar-gutter:stable/, '滚动条出现/消失时必须在两种状态下都预留同一槽位')
 })
 
@@ -18,7 +18,7 @@ test('滚动条预留槽位由表头、任务行和「更多」自身的盒子�
   assert.match(source, /node\.style\.setProperty\('--steward-scroll-gutter', gutter \+ 'px'\)/)
   assert.match(source, /var gutter = Math\.max\(0, node\.offsetWidth - node\.clientWidth\)/)
   assert.match(source, /h\('div', \{ className: 'steward-fd-scroll', ref: scrollRef \}/)
-  assert.match(source, /\.steward-fd-pill \.steward-fd-cols, \.steward-fd-pill \.steward-fd-row, \.steward-fd-pill \.steward-fd-more\{margin-right:calc\(0px - var\(--steward-scroll-gutter,0px\)\);border-right:var\(--steward-scroll-gutter,0px\) solid transparent;background-clip:border-box\}/)
+  assert.ok(source.includes('.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row, .steward-fd-pill .steward-fd-more{margin-right:0;border-right:0}'), '滚动条槽位由 scrollbar-gutter 预留，不再用透明边框和负外边距模拟')
   assert.doesNotMatch(source, /\.steward-fd-(cols|row|more)::after/, '伪元素不参与悬停命中，不能再用来填槽位')
 })
 
@@ -41,9 +41,10 @@ test('取消下载与清理记录只打开一次主题弹窗，打开时不发�
   const runMatch = bar.match(/      function run\(action, id, returnFocus\) \{[\s\S]*?\n      \}/)
   assert.ok(runMatch, '缺少任务操作入口')
   assert.ok(runMatch[0].indexOf('cancelConfirmModel(') > -1)
-  assert.ok(runMatch[0].indexOf('clearConfirmModel(') > -1)
+  assert.ok(runMatch[0].indexOf('cleanupConfirmModel(') > -1)
+  assert.ok(runMatch[0].indexOf('taskCleanupTasksOf(') > -1)
   assert.ok(runMatch[0].indexOf("setConfirmDialog({ kind: 'cancel', id: id, model: cancelModel, returnFocus: returnFocus || null })") > -1)
-  assert.ok(runMatch[0].indexOf("setConfirmDialog({ kind: 'clear', id: '', model: clearModel, returnFocus: returnFocus || trigger || null })") > -1)
+  assert.ok(runMatch[0].indexOf("setConfirmDialog({ kind: 'cleanup-used', id: '', model: cleanupModel, returnFocus: returnFocus || cleanupTrigger || null })") > -1)
 
   const confirmMatch = bar.match(/      function confirmProceed\(result\) \{[\s\S]*?\n      \}/)
   assert.ok(confirmMatch, '缺少单次确认的执行逻辑')
@@ -52,7 +53,7 @@ test('取消下载与清理记录只打开一次主题弹窗，打开时不发�
   assert.ok(body.indexOf('if (!confirmDialog) return') > -1, '无待确认弹窗时不得执行')
   assert.ok(body.indexOf('setConfirmDialog(null)') > -1 && body.indexOf('setConfirmDialog(null)') < body.indexOf('executeAction('), '先关闭弹窗再执行已确认的动作')
 
-  const makeRun = new Function('tasks', 'finished', 'setConfirmDialog', 'executeAction', 'cancelConfirmModel', 'clearConfirmModel', 'cleanupTasksOf', 'cleanupConfirmModel', 'busyRef', runMatch[0] + '; return run')
+  const makeRun = new Function('tasks', 'finished', 'setConfirmDialog', 'executeAction', 'cancelConfirmModel', 'cleanupTasksOf', 'taskCleanupTasksOf', 'cleanupConfirmModel', 'recycleEntries', 'busyRef', runMatch[0] + '; return run')
   const calls = []
   let dialog = null
   const models = []
@@ -62,9 +63,10 @@ test('取消下载与清理记录只打开一次主题弹窗，打开时不发�
     (next) => { dialog = next },
     (...args) => calls.push(args),
     (task) => { models.push(['cancel', task]); return task ? { kind: 'cancel', title: '取消这次下载？' } : null },
-    (count) => { models.push(['clear', count]); return count > 0 ? { kind: 'clear', title: '清任务记录' } : null },
     (tasks) => tasks.filter((task) => task.cleanupEligible === true),
-    (list) => list.length ? { kind: 'cleanup-used', title: '清理已使用文件' } : null,
+    (tasks) => tasks.filter((task) => task.cleanupRecordEligible === true),
+    (list, options) => ({ kind: 'cleanup-used', title: '清理', options }),
+    [],
     { current: {} }
   )
   run('cancel', 'task-1')
@@ -77,9 +79,9 @@ test('取消下载与清理记录只打开一次主题弹窗，打开时不发�
   run('cancel', 'missing-task')
   assert.equal(dialog, null, '找不到任务时不打开确认框')
   run('clear', '')
-  assert.equal(dialog.kind, 'clear')
+  assert.equal(dialog.kind, 'cleanup-used')
   assert.equal(dialog.id, '')
-  assert.deepEqual(dialog.model, { kind: 'clear', title: '清任务记录' })
+  assert.deepEqual(dialog.model, { kind: 'cleanup-used', title: '清理', options: { taskCandidates: [], recycleCount: 0 } })
   assert.equal(calls.length, 0, '打开清理弹窗时不得清理记录')
   run('pause', 'task-1')
   assert.deepEqual(calls, [['pause', 'task-1']], '非破坏性操作不需要确认')
@@ -99,6 +101,10 @@ test('取消下载与清理记录只打开一次主题弹窗，打开时不发�
   dialog = { kind: 'cleanup-used', id: '', model: { kind: 'cleanup-used' } }
   confirmAt(dialog)({ ids: ['a', 'b'], removeRecords: true })
   assert.deepEqual(calls, [['cleanup-used', '', { confirm: true, ids: ['a', 'b'], removeRecords: true }]])
+  calls.length = 0
+  dialog = { kind: 'cleanup-used', id: '', model: { kind: 'cleanup-used' } }
+  confirmAt(dialog)({ mode: 'tasks', ids: ['t1', 't2'] })
+  assert.deepEqual(calls, [['clear', '', { confirm: true, ids: ['t1', 't2'] }]], '任务清理走 clear 并携带选中的任务 ID')
 })
 
 test('取消下载单次说明全部后果：只保留危险语气、临时文件删除与不可恢复，不展示进度步骤', () => {
@@ -123,48 +129,40 @@ test('取消下载单次说明全部后果：只保留危险语气、临时文�
   }
 })
 
-test('清理记录弹窗保持单步说明：只移除界面记录且不删文件，并与清理文件弹窗区分配色', () => {
-  const match = source.match(/    function clearConfirmModel\(count\) \{[\s\S]*?\n    \}/)
-  assert.ok(match, '缺少清理任务记录的弹窗模型构建函数')
-  const clearConfirmModel = new Function('return (' + match[0] + ')')()
-  assert.equal(clearConfirmModel(0), null)
-  assert.equal(clearConfirmModel(-1), null)
-  assert.equal(clearConfirmModel('abc'), null)
-  assert.equal(clearConfirmModel(null), null)
-  const model = clearConfirmModel(7)
-  assert.equal(model.kind, 'clear')
-  assert.equal(model.tone, 'neutral')
-  assert.equal(model.title, '清任务记录')
-  assert.equal(model.description, '只移除列表中的已完成任务卡片，不删除下载目录里的文件。')
-  assert.equal(model.statValue, '7 条')
-  assert.equal(model.safeLabel, '取消')
-  assert.equal(model.actionLabel, '清任务记录')
-  assert.deepEqual(clearConfirmModel('7'), model)
-  assert.match(source, /onClick: function \(event\) \{ if \(event\.stopPropagation\) event\.stopPropagation\(\); event\.preventDefault\(\); run\('clear', ''\) \}/)
+test('清理卡合并任务清理与文件清理：单一垃圾桶入口，不再残留清任务记录卡和隔离区文案', () => {
+  const match = source.match(/    function cleanupConfirmModel\(candidates, options\) \{[\s\S]*?\n    \}/)
+  assert.ok(match, '缺少统一清理弹窗模型构建函数')
+  const cleanupConfirmModel = new Function('return (' + match[0] + ')')()
+  assert.equal(cleanupConfirmModel([]), null)
+  const model = cleanupConfirmModel(
+    [{ id: 'a', fileName: 'a.bin', cleanupSize: 1024, usageState: 'used' }],
+    { taskCandidates: [{ id: 't1', fileName: 'old.bin', size: 512 }], recycleCount: 0 }
+  )
+  assert.equal(model.kind, 'cleanup-used')
+  assert.equal(model.tone, 'danger')
+  assert.equal(model.title, '清理')
+  assert.equal(model.candidates.length, 1)
+  assert.deepEqual(model.taskCandidates, [{ id: 't1', fileName: 'old.bin', size: 512 }])
+  assert.equal(source.includes('clearConfirmModel'), false, '旧的独立清任务记录模型已移除')
+  assert.doesNotMatch(source, /清任务记录|清理已使用文件|同时清除对应任务记录|不移动到隔离区|隔离区已经是空的|已清空隔离区/)
 })
 
-test('顶部两个操作都是 20px 图标按钮：清任务记录中性、清理已使用文件红色，悬停有提示', () => {
-  assert.ok(source.includes('.steward-fd-pill .steward-fd-clear, .steward-fd-pill .steward-fd-cleanup-used{display:inline-flex;align-items:center;justify-content:center;gap:0;flex:0 0 auto;width:20px;min-width:20px;height:20px;margin:0;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--steward-muted);'), '两个按钮共用紧凑 20px 线稿图标热区')
-  assert.ok(source.includes('.steward-fd-pill .steward-fd-clear:hover{color:var(--steward-text);background:var(--steward-control-bg);border-color:var(--steward-control-border)}'), '清任务记录悬停保持中性色')
-  assert.ok(source.includes('.steward-fd-pill .steward-fd-cleanup-used{color:var(--steward-red)}'), '清理已使用文件使用红色告警')
-  assert.ok(source.includes('.steward-fd-pill .steward-fd-cleanup-used:hover{color:var(--steward-red);background:var(--steward-red-soft);border-color:var(--steward-red-border)}'), '清理已使用文件悬停显示红色提示底色')
+test('顶部清理只保留一个 20px 红色垃圾桶图标按钮，合并入口有动态提示', () => {
+  assert.ok(source.includes('.steward-fd-pill .steward-fd-cleanup-used{display:inline-flex;align-items:center;justify-content:center;gap:0;flex:0 0 auto;width:20px;min-width:20px;height:20px;margin:0;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--steward-red)'), '清理入口共用紧凑 20px 线稿图标热区')
+  assert.ok(source.includes('.steward-fd-pill .steward-fd-cleanup-used:hover{color:var(--steward-red);background:var(--steward-red-soft);border-color:var(--steward-red-border)}'), '清理入口悬停显示红色提示底色')
+  assert.doesNotMatch(source, /steward-fd-clear(?!up-used)/, '旧的清任务记录按钮样式与入口已移除')
   assert.doesNotMatch(source, /steward-fd-clear-label/, '按钮不显示文字标签')
-  assert.doesNotMatch(source, /\.steward-fd-telemetry \.steward-fd-clear\{display:none\}/, '窄断点不能把清理按钮隐藏')
-  assert.match(source, /\}, h\(ListMinusIcon\)\)/, '清任务记录按钮只保留列表减号线稿图标')
-  assert.match(source, /\}, h\(TrashIcon\)\)/, '清理已使用文件按钮只保留垃圾桶线稿图标')
-  assert.match(source, /'aria-label': '清任务记录（不删除文件）'/, '清任务记录有可读无障碍名称和悬停提示')
-  assert.match(source, /title: cleanupTitle,/, '清理已使用文件悬停提示包含动态数量与容量')
-  assert.match(source, /className: 'steward-fd-cleanup-used' \+/, '顶部渲染清理已使用文件图标按钮')
-  assert.match(source, /finished\.length > 0\s*\n\s*\? h\('button', \{\s*\n\s*key: 'cleanup-used'/, '有已结束任务时始终显示清理按钮，无候选时也能悬停看到提示')
-  assert.match(source, /'data-cleanup-empty': cleanupCandidates\.length === 0 \? 'true' : 'false'/, '没有可清理文件时按钮标记为空态但保留悬停提示')
+  assert.match(source, /\}, h\(TrashIcon\)\)/, '清理入口只保留垃圾桶线稿图标')
+  assert.match(source, /title: cleanupTitle,/, '清理入口悬停提示包含任务数与文件容量')
+  assert.match(source, /'data-cleanup-empty': cleanupButtonEmpty \? 'true' : 'false'/, '没有可清理任务或文件时按钮标记为空态但保留悬停提示')
   assert.match(source, /run\('cleanup-used', ''\)/, '点击清理按钮只打开确认弹窗，不直接执行')
-  assert.match(source, /confirmDialog\.kind === 'clear' \|\| confirmDialog\.kind === 'cleanup-used'/, '清任务记录和清理已使用文件都使用已确认的紧凑弹窗')
+  assert.match(source, /confirmDialog\.kind === 'clear' \|\| confirmDialog\.kind === 'cleanup-used'/, '清理弹窗兼容旧 kind 并走统一紧凑弹窗')
 })
 
 test('任务行显示已使用/已转移小标签，避免只靠“更多”里的取消标记判断状态', () => {
   assert.match(source, /className: 'steward-fd-used-badge'/, '任务行渲染使用状态小标签')
   assert.match(source, /task\.usageState === 'transferred' \? '已转移' : '已使用'/, '按使用/转移状态显示对应文案')
-  assert.match(source, /className: 'steward-fd-file-name' \+ \(\(task\.usageState === 'used' \|\| task\.usageState === 'transferred'\) \? ' has-usage' : ''\)/, '已使用文件预留标签位置避免遮挡文件名')
-  assert.match(source, /\.steward-fd-pill \.steward-fd-used-badge\{position:absolute;left:4px;top:50%;z-index:2;/, '标签固定在文件名左侧且不拦截点击')
-  assert.match(source, /\.steward-fd-pill \.steward-fd-row \.steward-fd-file-name\.has-usage\{padding-left:43px;padding-right:4px\}/, '有标签时给文件名留出内边距')
+  assert.match(source, /className: 'steward-fd-file-name' \+ \(showUsageBadge \? ' has-usage' : ''\)/, '已使用文件预留标签位置避免遮挡文件名')
+  assert.match(source, /\.steward-fd-pill \.steward-fd-used-badge\{position:static;display:inline-flex;/, '标签跟随文件名内联排布且不拦截点击')
+  assert.match(source, /\.steward-fd-pill \.steward-fd-row \.steward-fd-file-name\.has-usage\{padding-left:5px;padding-right:6px\}/, '有标签时给文件名留出内边距')
 })

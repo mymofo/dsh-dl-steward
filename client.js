@@ -37,9 +37,17 @@ window.__ModuleLoader__.load({
       queued: '排队中', connecting: '连接中', downloading: '下载中', paused: '已暂停', waiting_network: '等待网络',
       completed: '已完成', failed: '失败', cancelled: '已取消', skipped: '已跳过',
     }
-    var STATUS_ICON = {
-  queued: '…', connecting: '↻', downloading: '↓', paused: '⏸', waiting_network: '↻',
-      completed: '✓', failed: '!', cancelled: '×', skipped: '→',
+    // 任务状态图标（统一 SVG 源，覆盖全部 9 种状态；极窄宽度复用同一套图形）。
+    var STATUS_ICON_PATHS = {
+      queued: ['M8 2.6a5.4 5.4 0 1 0 0 10.8A5.4 5.4 0 0 0 8 2.6z', 'M8 5.1v3.1l2.1 1.2'],
+      connecting: ['M13.1 8a5.1 5.1 0 1 1-1.5-3.6', 'M13.2 2.9v3.2h-3.2'],
+      downloading: ['M8 2.6v7.2', 'M4.9 6.9L8 10l3.1-3.1', 'M3 12.8h10'],
+      paused: ['M5.7 3.6v8.8', 'M10.3 3.6v8.8'],
+      waiting_network: ['M2.8 6.6a7.8 7.8 0 0 1 10.4 0', 'M5 8.9a4.7 4.7 0 0 1 6 0', 'M8 11.4h.01'],
+      completed: ['M8 2.6a5.4 5.4 0 1 0 0 10.8A5.4 5.4 0 0 0 8 2.6z', 'M5.1 8.1l2 2 3.8-4.2'],
+      failed: ['M8 2.6a5.4 5.4 0 1 0 0 10.8A5.4 5.4 0 0 0 8 2.6z', 'M8 5v3.4', 'M8 10.8h.01'],
+      cancelled: ['M8 2.6a5.4 5.4 0 1 0 0 10.8A5.4 5.4 0 0 0 8 2.6z', 'M5.8 5.8l4.4 4.4', 'M10.2 5.8l-4.4 4.4'],
+      skipped: ['M3.2 3.8L7.4 8l-4.2 4.2V3.8z', 'M7.8 3.8L12 8l-4.2 4.2V3.8z', 'M12.8 3.8v8.4'],
     }
     var ACTIVE_STATUS = { queued: true, connecting: true, downloading: true, paused: true, waiting_network: true }
     var RUNNING_STATUS = { queued: true, connecting: true, downloading: true, waiting_network: true }
@@ -155,59 +163,71 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function clearConfirmModel(count) {
-      var total = Number(count)
-      if (!isFinite(total) || total <= 0) return null
-      return {
-        kind: 'clear', tone: 'neutral', icon: 'list', title: '清任务记录',
-        description: '只移除列表中的已完成任务卡片，不删除下载目录里的文件。',
-        statLabel: '将清除记录', statValue: total + ' 条',
-        note: '下载目录中的文件会完整保留，磁盘空间不会变化。',
-        safeLabel: '取消', actionLabel: '清任务记录',
-      }
-    }
-
     function cleanupTasksOf(tasks) {
       return (Array.isArray(tasks) ? tasks : []).filter(function (task) { return task && task.cleanupEligible === true })
     }
 
+    function taskCleanupTasksOf(tasks) {
+      return (Array.isArray(tasks) ? tasks : []).filter(function (task) {
+        if (!task || task.status !== 'completed') return false
+        if (task.fileExists === true) return false
+        var cleaned = !!(task.cleanedAt || task.cleanedBy === 'cleanup-used')
+        return task.fileExists === false || cleaned
+      })
+    }
+
     function cleanupConfirmModel(candidates, options) {
       var list = Array.isArray(candidates) ? candidates.filter(function (task) { return task && typeof task.id === 'string' }) : []
-      var quarantineCount = options && Number(options.quarantineCount) > 0 ? Math.floor(Number(options.quarantineCount)) : 0
-      if (list.length === 0 && quarantineCount === 0) return null
-      var bytes = list.reduce(function (sum, task) {
-        var value = Number(task.cleanupSize)
-        if (!isFinite(value) || value < 0) value = Number(task.size) || Number(task.received) || 0
-        return sum + value
-      }, 0)
-      var quarantineOnly = list.length === 0
+      var taskList = options && Array.isArray(options.taskCandidates)
+        ? options.taskCandidates.filter(function (task) { return task && typeof task.id === 'string' })
+        : []
+      var recycleCountRaw = options && (options.recycleCount !== undefined ? options.recycleCount : options.quarantineCount)
+      var recycleCount = Number(recycleCountRaw) > 0 ? Math.floor(Number(recycleCountRaw)) : 0
+      if (list.length === 0 && taskList.length === 0 && recycleCount === 0) return null
       return {
-        kind: 'cleanup-used', tone: 'danger', icon: 'trash',
-        title: quarantineOnly ? '清理与隔离区' : '清理已使用文件',
-        description: quarantineOnly ? '当前没有可清理的已使用文件；可在「隔离区」页签恢复或清空隔离区文件。' : '只处理仍在下载目录、且已标记为已使用或已转移的文件。',
-        statLabel: quarantineOnly ? '隔离区可恢复文件' : '已使用 / 已转移',
-        statValue: quarantineOnly ? quarantineCount + ' 项' : list.length + ' 项 · ' + formatBytes(bytes),
+        kind: 'cleanup-used', tone: 'danger', icon: 'trash', title: '清理',
+        description: '',
         candidates: list.map(function (task) {
           var value = Number(task.cleanupSize)
           if (!isFinite(value) || value < 0) value = Number(task.size) || Number(task.received) || 0
           return { id: task.id, fileName: task.fileName || task.id, size: value, usageState: task.usageState || '', usedBy: task.usedBy || '', transferredTo: task.transferredTo || '' }
         }),
-        note: quarantineOnly ? '隔离区文件来自回收站失败时的回退保存，可在「隔离区」页签恢复到原下载位置。' : '仅列出仍留在下载目录的已使用/已转移文件；已移走或被替换的文件不会出现。',
-        safeLabel: '取消', actionLabel: quarantineOnly ? '请选择可清理文件' : '移入回收站并清理 ' + list.length + ' 项',
+        taskCandidates: taskList.map(function (task) {
+          return { id: task.id, fileName: task.fileName || task.id, size: Math.max(0, Number(task.size) || 0) }
+        }),
+        recycleCount: recycleCount,
+        safeLabel: '取消', actionLabel: '清理',
       }
     }
 
-    function quarantineClearConfirmModel(count, bytes) {
+    function recycleClearConfirmModel(count, bytes) {
       var total = Number(count)
       if (!isFinite(total) || total <= 0) return null
       return {
-        kind: 'quarantine-clear', tone: 'danger', icon: 'trash', title: '清空隔离区？',
-        description: '将永久删除隔离区中的全部文件，无法恢复；如仍想保留请先恢复或取消。',
-        statLabel: '隔离区文件', statValue: total + ' 项 · ' + formatBytes(Number(bytes) || 0),
-        note: '只清空下载管家的隔离区，不影响系统回收站或任务记录。',
-        safeLabel: '取消', actionLabel: '永久删除 ' + total + ' 项',
+        kind: 'recycle-clear', tone: 'danger', icon: 'trash', title: '清空下载管家回收站？',
+        description: '将永久删除下载管家清理到系统回收站的 ' + total + ' 项文件，无法恢复；系统回收站里的其他文件不受影响。',
+        statLabel: '回收站文件', statValue: total + ' 项 · ' + formatBytes(Number(bytes) || 0),
+        note: '只清空下载管家清理的文件，不影响系统回收站中的其他文件或任务记录。',
+        safeLabel: '取消', actionLabel: '一键清理 ' + total + ' 项',
       }
     }
+
+    function recycleDeleteConfirmModel(entry) {
+      if (!entry || typeof entry.id !== 'string' || entry.id.trim() === '') return null
+      var name = entry.fileName || entry.id
+      var size = Number(entry.size)
+      var meta = isFinite(size) && size > 0 ? name + ' · ' + formatBytes(size) : name
+      return {
+        kind: 'recycle-delete', tone: 'danger', icon: 'trash', title: '彻底删除回收站文件？',
+        description: '将永久删除这个文件，无法恢复；如仍想保留请先恢复或取消。',
+        statLabel: '待删除文件', statValue: meta,
+        note: '只删除下载管家清理的这一项，系统回收站中的其他文件不受影响。',
+        safeLabel: '取消', actionLabel: '彻底删除',
+      }
+    }
+
+    var quarantineClearConfirmModel = recycleClearConfirmModel
+    var quarantineDeleteConfirmModel = recycleDeleteConfirmModel
 
     function timeoutMessageFor(phase) {
       if (phase === 'update-check') return '检查更新超时：更新服务没有及时响应，请稍后重试'
@@ -347,7 +367,7 @@ window.__ModuleLoader__.load({
     ]
 
     function useTaskFeed() {
-      var [state, setState] = React.useState({ tasks: [], quarantine: [], loaded: false, version: '', guard: null })
+      var [state, setState] = React.useState({ tasks: [], recycleBin: [], loaded: false, version: '', guard: null })
       var [notice, setNotice] = React.useState('')
       var [noticeTone, setNoticeTone] = React.useState('error')
       // Persistent problem reports: unlike the transient notice flash, these
@@ -420,13 +440,13 @@ window.__ModuleLoader__.load({
               rememberSecurity(result.res, result.body)
               if (!result.res.ok || !result.body || result.body.ok !== true) throw apiError(result)
               var tasks = Array.isArray(result.body.tasks) ? result.body.tasks : []
-              var quarantine = Array.isArray(result.body.quarantine) ? result.body.quarantine : []
+              var recycleBin = Array.isArray(result.body.recycleBin) ? result.body.recycleBin : []
               // A slow poll must never overwrite the newer snapshot returned by
               // a completed pause/resume/cancel/remove action.
               if (seq >= appliedSeq.current) {
                 appliedSeq.current = seq
                 setState(function (prev) {
-                  return { tasks: tasks, quarantine: quarantine, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '', guard: extractGuard(result.body, tasks) || prev.guard || null }
+                  return { tasks: tasks, recycleBin: recycleBin, loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '', guard: extractGuard(result.body, tasks) || prev.guard || null }
                 })
               }
               // A successful poll clears a load problem only; an operation
@@ -494,7 +514,7 @@ window.__ModuleLoader__.load({
               if (seq >= appliedSeq.current) {
                 appliedSeq.current = seq
                 setState(function (prev) {
-                  return { tasks: result.body.tasks, quarantine: Array.isArray(result.body.quarantine) ? result.body.quarantine : (Array.isArray(prev.quarantine) ? prev.quarantine : []), loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '', guard: extractGuard(result.body, result.body.tasks) || prev.guard || null }
+                  return { tasks: result.body.tasks, recycleBin: Array.isArray(result.body.recycleBin) ? result.body.recycleBin : (Array.isArray(prev.recycleBin) ? prev.recycleBin : []), loaded: true, version: (result.body.plugin && result.body.plugin.version) || prev.version || '', guard: extractGuard(result.body, result.body.tasks) || prev.guard || null }
                 })
               }
             }
@@ -550,6 +570,13 @@ window.__ModuleLoader__.load({
       var size = props && props.size ? props.size : 14
       return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
         h('path', { d: 'M2.5 4.5h11' }), h('path', { d: 'M2.5 8h7' }), h('path', { d: 'M2.5 11.5h4.5' }), h('path', { d: 'M10.8 10.1l3.6 3.6' }), h('path', { d: 'M14.4 10.1l-3.6 3.6' })
+      )
+    }
+
+    function TaskStatusIcon(props) {
+      var paths = STATUS_ICON_PATHS[props && props.status] || STATUS_ICON_PATHS.queued
+      return h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+        paths.map(function (d, index) { return h('path', { key: index, d: d }) })
       )
     }
 
@@ -613,7 +640,7 @@ window.__ModuleLoader__.load({
       }
 
       var isDanger = model.tone === 'danger'
-      var glyph = (model.kind === 'clear' || model.kind === 'quarantine-clear') ? h(TrashIcon, { size: 17 }) : h(AlertTriangleIcon, { size: 17 })
+      var glyph = (model.kind === 'clear' || model.kind === 'recycle-clear') ? h(TrashIcon, { size: 17 }) : h(AlertTriangleIcon, { size: 17 })
 
       return h(React.Fragment, null,
         h('style', { key: 'steward-confirm-style' }, confirmCss),
@@ -661,7 +688,7 @@ window.__ModuleLoader__.load({
   --steward-seg-track:rgba(150,166,205,.17);--steward-orb-track:rgba(150,166,205,.42);--steward-more-bg:rgba(150,166,205,.075);
   --steward-blue:#83b5ff;--steward-blue-soft:rgba(94,158,255,.13);--steward-blue-border:rgba(123,176,255,.32);
   --steward-search-focus-border:rgba(131,181,255,.68);
-  --steward-green:#5edb96;--steward-green-soft:rgba(94,219,150,.10);--steward-green-border:rgba(94,219,150,.25);
+  --steward-green:#5edb96;
   --steward-amber:#f3bd67;--steward-amber-soft:rgba(243,189,103,.11);--steward-amber-border:rgba(243,189,103,.27);
   --steward-red:#f68c95;--steward-red-soft:rgba(246,140,149,.10);--steward-red-border:rgba(246,140,149,.26);
   --steward-gray:#8e9bb4;--steward-gray-soft:rgba(142,155,180,.10);
@@ -671,12 +698,10 @@ window.__ModuleLoader__.load({
   --steward-fill-red:rgba(248,113,113,.23);--steward-edge-red:rgba(252,165,165,.88);
   --steward-fill-gray:rgba(148,163,184,.13);--steward-edge-gray:rgba(148,163,184,.50);
   --steward-fill-missing:rgba(148,163,184,.17);
-  --steward-progress-bg:rgba(94,158,255,.26);--steward-progress-fill:rgba(94,158,255,.55);
-  --steward-progress-paused-bg:rgba(243,189,103,.22);--steward-progress-paused-fill:rgba(243,189,103,.42);
-  --steward-progress-queued-bg:rgba(142,155,180,.20);--steward-progress-queued-fill:rgba(142,155,180,.32);
-  --steward-progress-outline:rgba(154,169,207,.18);
   --steward-shadow-pill:0 2px 12px rgba(5,9,22,.24),inset 0 1px 0 rgba(255,255,255,.028);
   --steward-shadow-open:0 12px 30px rgba(4,8,20,.34),inset 0 1px 0 rgba(255,255,255,.035);
+  --steward-cols-bg:#242d47;--steward-cols-line:rgba(131,160,230,.28);--steward-cols-text:#b6c5e3;
+  --steward-scroll-track:rgba(150,166,205,.10);--steward-scroll-thumb-a:rgba(150,176,235,.40);--steward-scroll-thumb-b:rgba(131,181,255,.52);--steward-scroll-thumb-hover:rgba(151,196,255,.78);
 }
 .steward-fd-pill.steward-fd-light, .steward-fd-confirm.steward-fd-light{
   --steward-bg:#fbfcff;--steward-border:rgba(66,86,130,.18);--steward-line:rgba(66,86,130,.105);
@@ -687,7 +712,7 @@ window.__ModuleLoader__.load({
   --steward-seg-track:rgba(74,94,140,.15);--steward-orb-track:rgba(90,113,162,.34);--steward-more-bg:rgba(90,113,162,.065);
   --steward-blue:#1d58d4;--steward-blue-soft:rgba(37,99,235,.085);--steward-blue-border:rgba(37,99,235,.22);
   --steward-search-focus-border:rgba(37,99,235,.62);
-  --steward-green:#0d7740;--steward-green-soft:rgba(22,163,74,.085);--steward-green-border:rgba(22,163,74,.22);
+  --steward-green:#0d7740;
   --steward-amber:#8e5005;--steward-amber-soft:rgba(217,140,38,.105);--steward-amber-border:rgba(190,120,24,.25);
   --steward-red:#b83242;--steward-red-soft:rgba(210,90,80,.085);--steward-red-border:rgba(210,90,80,.23);
   --steward-gray:#69758c;--steward-gray-soft:rgba(105,117,140,.09);
@@ -697,12 +722,10 @@ window.__ModuleLoader__.load({
   --steward-fill-red:rgba(210,90,80,.12);--steward-edge-red:rgba(185,65,55,.56);
   --steward-fill-gray:rgba(128,128,128,.085);--steward-edge-gray:rgba(128,128,128,.38);
   --steward-fill-missing:rgba(100,116,139,.14);
-  --steward-progress-bg:rgba(37,99,235,.14);--steward-progress-fill:rgba(37,99,235,.34);
-  --steward-progress-paused-bg:rgba(217,140,38,.18);--steward-progress-paused-fill:rgba(217,140,38,.40);
-  --steward-progress-queued-bg:rgba(105,117,140,.15);--steward-progress-queued-fill:rgba(105,117,140,.28);
-  --steward-progress-outline:rgba(66,86,130,.16);
   --steward-shadow-pill:0 2px 10px rgba(39,57,105,.09),inset 0 1px 0 rgba(255,255,255,.85);
   --steward-shadow-open:0 12px 28px rgba(39,57,105,.13),inset 0 1px 0 rgba(255,255,255,.85);
+  --steward-cols-bg:#e5edfb;--steward-cols-line:rgba(37,99,235,.20);--steward-cols-text:#3d527a;
+  --steward-scroll-track:rgba(74,94,140,.12);--steward-scroll-thumb-a:rgba(88,118,176,.38);--steward-scroll-thumb-b:rgba(37,99,235,.46);--steward-scroll-thumb-hover:rgba(37,99,235,.68);
 }
 .steward-fd-pill, .steward-fd-pill *{box-sizing:border-box}
 .steward-fd-pill{background:var(--steward-bg);color:var(--steward-text);border:1px solid var(--steward-border);box-shadow:var(--steward-shadow-pill)}
@@ -711,8 +734,7 @@ window.__ModuleLoader__.load({
 .steward-fd-pill[data-notice="true"]{border-color:rgba(210,90,80,.48)}
 .steward-fd-pill .steward-fd-head{position:relative;display:flex;align-items:center;flex-wrap:nowrap;gap:6px;flex:0 0 auto;min-width:0;min-height:20px;padding:0 8px;overflow:hidden;white-space:nowrap;cursor:pointer;user-select:none;transition:background-color .15s ease}
 .steward-fd-pill .steward-fd-head:hover{background:var(--steward-head-hover)}
-.steward-fd-pill[data-expanded="false"] .steward-fd-head{border-radius:999px}
-.steward-fd-pill[data-expanded="false"] .steward-fd-head{min-height:18px}
+.steward-fd-pill[data-expanded="false"] .steward-fd-head{border-radius:999px;min-height:18px}
 .steward-fd-pill[data-expanded="true"] .steward-fd-head:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:-3px;border-radius:12px}
 .steward-fd-pill .steward-fd-head > svg{width:12px;height:12px}
 .steward-fd-pill .steward-fd-title{position:relative;z-index:1;display:flex;align-items:center;justify-content:flex-start;flex:1 1 auto;min-width:0;height:18px;padding:0 8px;overflow:hidden;border-radius:5px;text-align:left;white-space:nowrap;font-size:11px;font-weight:600;line-height:18px;letter-spacing:.01em;pointer-events:none}
@@ -723,13 +745,11 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-warn-badge[data-tone="success"]{border-color:var(--steward-blue-border);background:var(--steward-blue-soft);color:var(--steward-blue)}
 .steward-fd-pill .steward-fd-notice-text{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-red);font-size:11px;font-weight:500}
 .steward-fd-pill .steward-fd-head-actions{display:inline-flex;align-items:center;gap:1px;flex:0 0 auto}
-.steward-fd-pill .steward-fd-clear, .steward-fd-pill .steward-fd-cleanup-used{display:inline-flex;align-items:center;justify-content:center;gap:0;flex:0 0 auto;width:20px;min-width:20px;height:20px;margin:0;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--steward-muted);font-family:inherit;font-size:11px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;transition:color .14s ease,background-color .14s ease,border-color .14s ease}
-.steward-fd-pill .steward-fd-clear:hover{color:var(--steward-text);background:var(--steward-control-bg);border-color:var(--steward-control-border)}
-.steward-fd-pill .steward-fd-cleanup-used{color:var(--steward-red)}
+.steward-fd-pill .steward-fd-cleanup-used{display:inline-flex;align-items:center;justify-content:center;gap:0;flex:0 0 auto;width:20px;min-width:20px;height:20px;margin:0;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--steward-red);font-family:inherit;font-size:11px;font-weight:500;line-height:1;white-space:nowrap;cursor:pointer;transition:color .14s ease,background-color .14s ease,border-color .14s ease}
 .steward-fd-pill .steward-fd-cleanup-used:hover{color:var(--steward-red);background:var(--steward-red-soft);border-color:var(--steward-red-border)}
 .steward-fd-pill .steward-fd-cleanup-used[data-cleanup-empty="true"]{opacity:.5}
-.steward-fd-pill .steward-fd-clear:disabled, .steward-fd-pill .steward-fd-cleanup-used:disabled{opacity:.45;cursor:not-allowed;background:transparent;color:var(--steward-muted);border-color:transparent}
-.steward-fd-pill .steward-fd-clear:focus-visible, .steward-fd-pill .steward-fd-cleanup-used:focus-visible, .steward-fd-pill .steward-fd-btn:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:1px}
+.steward-fd-pill .steward-fd-cleanup-used:disabled{opacity:.45;cursor:not-allowed;background:transparent;color:var(--steward-muted);border-color:transparent}
+.steward-fd-pill .steward-fd-cleanup-used:focus-visible, .steward-fd-pill .steward-fd-btn:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:1px}
 /* F-03/F-04: persistent compact problem strip (never auto-hides; dismiss or success clears it) */
 .steward-fd-pill[data-problem="true"]{border-color:var(--steward-red-border)}
 .steward-fd-pill[data-problem="true"][data-expanded="false"]{border-radius:12px}
@@ -748,28 +768,27 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-chevron{display:grid;place-items:center;flex:0 0 auto;width:10px;height:10px;color:var(--steward-muted);transition:transform .18s ease}
 .steward-fd-pill[data-expanded="true"] .steward-fd-chevron{transform:rotate(180deg)}
 .steward-fd-pill .steward-fd-body{display:flex;flex-direction:column;align-self:stretch;min-width:0;border-top:1px solid var(--steward-line)}
-.steward-fd-pill .steward-fd-tools{display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--steward-line);flex-wrap:wrap}
-.steward-fd-pill .steward-fd-search{flex:1 1 150px;min-width:110px;height:26px;padding:0 9px;border:1px solid var(--steward-control-border);border-radius:8px;background:var(--steward-control-bg);color:var(--steward-text);font:inherit;font-size:12px;outline:none}
+.steward-fd-pill .steward-fd-tools{display:flex;align-items:center;height:24px;min-height:24px;max-height:24px;flex-wrap:nowrap;gap:6px;padding:0 10px;overflow:hidden;border-bottom:1px solid var(--steward-line)}
+.steward-fd-pill .steward-fd-search{flex:1 1 150px;min-width:80px;height:18px;padding:0 8px;border:1px solid var(--steward-control-border);border-radius:6px;background:var(--steward-control-bg);color:var(--steward-text);font:inherit;font-size:11px;outline:none}
 .steward-fd-pill .steward-fd-search:focus{border-color:var(--steward-search-focus-border);box-shadow:none;outline:none}
-.steward-fd-pill .steward-fd-filters{display:flex;gap:3px;flex:0 0 auto}
-.steward-fd-pill .steward-fd-filter{height:26px;padding:0 8px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--steward-muted);font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}
+.steward-fd-pill .steward-fd-filters{display:flex;gap:3px;flex:0 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.steward-fd-pill .steward-fd-filter{flex:0 0 auto;height:18px;padding:0 7px;border:1px solid transparent;border-radius:5px;line-height:16px;background:transparent;color:var(--steward-muted);font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}
 .steward-fd-pill .steward-fd-filter[data-active="true"]{border-color:var(--steward-blue);background:var(--steward-blue-soft);color:var(--steward-text);font-weight:650}
 .steward-fd-pill .steward-fd-filter:focus-visible{outline:2px solid var(--steward-blue);outline-offset:1px}
-.steward-fd-pill .steward-fd-empty{display:flex;align-items:center;justify-content:center;box-sizing:border-box;height:29px;min-height:29px;padding:0 10px;text-align:center;color:var(--steward-muted);font-size:12px;line-height:1.2}
-.steward-fd-pill .steward-fd-scroll{display:flex;flex-direction:column;max-height:169px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:var(--steward-control-border) transparent}
+.steward-fd-pill .steward-fd-empty{display:flex;align-items:center;justify-content:center;box-sizing:border-box;height:29px;min-height:29px;padding:0 10px;text-align:center;color:var(--steward-muted);font-size:11px;line-height:19px}
+.steward-fd-pill .steward-fd-scroll{display:flex;flex-direction:column;max-height:160px;overflow-x:hidden;overflow-y:scroll;overscroll-behavior:contain;scrollbar-gutter:stable}
 .steward-fd-pill .steward-fd-scroll::-webkit-scrollbar{width:6px}
-.steward-fd-pill .steward-fd-scroll::-webkit-scrollbar-thumb{border-radius:99px;background:var(--steward-control-border)}
-.steward-fd-pill .steward-fd-scroll::-webkit-scrollbar-track{background:transparent}
-.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row{display:grid;grid-template-columns:76px minmax(150px,1.65fr) 48px minmax(132px,1fr) 204px;align-items:center;column-gap:10px;min-width:0;padding:0 10px}
-.steward-fd-pill .steward-fd-cols{position:sticky;top:0;z-index:2;height:24px;flex:0 0 auto;border-bottom:1px solid var(--steward-line);background-color:var(--steward-bg);background-image:linear-gradient(var(--steward-head-bg),var(--steward-head-bg));color:var(--steward-faint);font-size:11px;font-weight:600;letter-spacing:.025em;line-height:1;white-space:nowrap;text-align:center}
+.steward-fd-pill .steward-fd-scroll::-webkit-scrollbar-button{display:none;width:0;height:0}
+.steward-fd-pill .steward-fd-scroll::-webkit-scrollbar-track{margin:2px 0 3px;border:1px solid transparent;border-radius:99px;background:var(--steward-scroll-track);background-clip:padding-box}
+.steward-fd-pill .steward-fd-scroll::-webkit-scrollbar-thumb{min-height:24px;border:1px solid transparent;border-radius:99px;background:linear-gradient(180deg,var(--steward-scroll-thumb-a),var(--steward-scroll-thumb-b));background-clip:padding-box}
+.steward-fd-pill .steward-fd-scroll::-webkit-scrollbar-thumb:hover{background:var(--steward-scroll-thumb-hover);background-clip:padding-box}
+.steward-fd-pill .steward-fd-scroll::-webkit-scrollbar-thumb:active{background:var(--steward-blue);background-clip:padding-box}
+.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row{display:grid;align-items:center;min-width:0}
+.steward-fd-pill .steward-fd-cols{position:relative;z-index:3;height:24px;flex:0 0 auto;border-bottom:1px solid var(--steward-cols-line);background-color:var(--steward-cols-bg);background-image:none;color:var(--steward-cols-text);font-size:11px;font-weight:600;letter-spacing:.025em;line-height:1;white-space:nowrap;text-align:center}
 .steward-fd-pill .steward-fd-cols > span{min-width:0}
 .steward-fd-pill .steward-fd-col-pct, .steward-fd-pill .steward-fd-col-ops{text-align:center}
 .steward-fd-pill .steward-fd-pct{text-align:center}
-.steward-fd-pill .steward-fd-row-wrap{flex:0 0 auto;min-width:0}
-.steward-fd-pill .steward-fd-row{min-height:28px;padding-top:2px;padding-bottom:2px;border-bottom:1px solid var(--steward-line);transition:background-color .12s ease;cursor:pointer}
-.steward-fd-pill .steward-fd-row-wrap:last-child .steward-fd-row{border-bottom-color:transparent}
-.steward-fd-pill .steward-fd-row:hover{background:var(--steward-row-hover)}
-.steward-fd-pill .steward-fd-row[aria-expanded="true"]{background:var(--steward-row-hover)}
+.steward-fd-pill .steward-fd-row{transition:background-color .12s ease;cursor:pointer}
 .steward-fd-pill .steward-fd-file{position:relative;display:flex;align-items:center;align-self:center;min-width:0;width:100%;height:20px;border-radius:6px;overflow:hidden;background:var(--steward-track);isolation:isolate}
 .steward-fd-pill .steward-fd-file-fill{position:absolute;inset:0 auto 0 0;max-width:100%;border-radius:6px 3px 3px 6px;pointer-events:none;transition:width .45s linear,background-color .2s ease}
 .steward-fd-pill .steward-fd-file-fill[data-status="downloading"], .steward-fd-pill .steward-fd-file-fill[data-status="queued"], .steward-fd-pill .steward-fd-file-fill[data-status="connecting"]{background:var(--steward-fill-blue)}
@@ -784,8 +803,9 @@ window.__ModuleLoader__.load({
 /* Keep the recorded progress geometry, but drop all status hues when the bytes are no longer on disk. */
 .steward-fd-pill .steward-fd-row .steward-fd-file-fill[data-storage="missing"]{background:var(--steward-fill-missing);box-shadow:none}
 .steward-fd-pill .steward-fd-file-name{position:relative;z-index:1;display:block;width:100%;min-width:0;padding:0 7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;color:var(--steward-text);font-size:11px;font-weight:600;line-height:20px;letter-spacing:.005em}
-.steward-fd-pill .steward-fd-status{display:inline-flex;align-items:center;justify-self:center;gap:4px;height:20px;padding:0 3px;border:0;border-radius:0;background:transparent;font-size:11px;font-weight:600;line-height:1;white-space:nowrap}
-.steward-fd-pill .steward-fd-status-icon{display:none;font-style:normal;font-size:11px;font-weight:700;line-height:1;text-align:center}
+.steward-fd-pill .steward-fd-status{display:inline-flex;align-items:center;justify-content:center;justify-self:center;gap:4px;width:100%;height:20px;padding:0 3px;border:0;border-radius:0;background:transparent;font-size:11px;font-weight:600;line-height:1;white-space:nowrap;text-align:center}
+.steward-fd-pill .steward-fd-status-icon{display:none;flex:0 0 auto;align-items:center;justify-content:center;width:14px;height:14px;font-style:normal;line-height:1}
+.steward-fd-pill .steward-fd-status-icon svg{display:block;flex:0 0 auto;width:13px;height:13px}
 .steward-fd-pill .steward-fd-status[data-status="downloading"], .steward-fd-pill .steward-fd-status[data-status="queued"], .steward-fd-pill .steward-fd-status[data-status="connecting"]{color:var(--steward-blue)}
 .steward-fd-pill .steward-fd-status[data-status="completed"]{color:var(--steward-green)}
 .steward-fd-pill .steward-fd-status[data-status="paused"], .steward-fd-pill .steward-fd-status[data-status="waiting_network"], .steward-fd-pill .steward-fd-status[data-status="skipped"]{color:var(--steward-amber)}
@@ -808,8 +828,6 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-btn.steward-fd-danger:hover:not(:disabled){color:var(--steward-red);border-color:var(--steward-red-border);background:var(--steward-red-soft)}
 .steward-fd-pill .steward-fd-btn.steward-fd-warn{color:var(--steward-amber);border-color:var(--steward-amber-border);background:var(--steward-amber-soft)}
 .steward-fd-pill .steward-fd-btn.steward-fd-warn:hover:not(:disabled){color:var(--steward-amber);border-color:var(--steward-amber-border);background:var(--steward-amber-soft);filter:brightness(1.08)}
-.steward-fd-pill .steward-fd-more{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:5px 10px 6px;border-top:1px dashed var(--steward-line);background:var(--steward-head-bg)}
-.steward-fd-pill .steward-fd-more .steward-fd-btn{height:16px;padding:0 8px}
 .steward-fd-pill .steward-fd-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:0 0 auto;min-height:20px;padding:0 11px;border-top:1px solid var(--steward-line);background:var(--steward-head-bg);color:var(--steward-faint);font-size:11px;line-height:1.2;white-space:nowrap;overflow:hidden}
 .steward-fd-pill .steward-fd-foot > span:first-child{flex:0 0 auto}
 .steward-fd-pill .steward-fd-foot-right{display:flex;align-items:center;justify-content:flex-end;gap:10px;min-width:0;flex:1 1 auto;overflow:hidden}
@@ -832,21 +850,13 @@ window.__ModuleLoader__.load({
 /* 仅在窄于七列表格的下限时切成紧凑单行：大小/速度合成两行，状态收为图标徽标。 */
 @container steward-dock (max-width:660px){
   .steward-fd-pill .steward-fd-cols{display:none}
-  .steward-fd-pill .steward-fd-scroll{max-height:145px}
   /* 操作列使用固定轨道，避免不同任务按钮数量不同时把状态/大小列推歪。 */
-  .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.65fr) minmax(0,1fr) 124px;grid-template-areas:"status file size actions";column-gap:8px;min-height:28px;padding:2px 10px}
-  .steward-fd-pill .steward-fd-file{grid-area:file;height:20px}
-  .steward-fd-pill .steward-fd-file-name{padding:0 7px;line-height:20px}
-  .steward-fd-pill .steward-fd-status{grid-area:status;justify-self:center;justify-content:center;gap:0;width:20px;height:20px;padding:0;border-radius:6px}
-  .steward-fd-pill .steward-fd-status-label{display:none}
-  .steward-fd-pill .steward-fd-status-icon{display:inline-block}
+  .steward-fd-pill .steward-fd-row{grid-template-areas:"status file size actions"}
+  .steward-fd-pill .steward-fd-file{grid-area:file}
+  .steward-fd-pill .steward-fd-status{grid-area:status}
   .steward-fd-pill .steward-fd-pct{display:none}
-  .steward-fd-pill .steward-fd-size{grid-area:size;display:block;line-height:20px}
-  .steward-fd-pill .steward-fd-size-wide{display:none}
-  .steward-fd-pill .steward-fd-size-compact{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-text-2);font-size:11px;line-height:20px;font-variant-numeric:tabular-nums}
-  .steward-fd-pill .steward-fd-actions{grid-area:actions;gap:4px}
-  /* 换源收进「更多」，常用下载控制仍保留在行内。 */
-  .steward-fd-pill .steward-fd-actions .steward-fd-act-switch{display:none}
+  .steward-fd-pill .steward-fd-size{grid-area:size}
+  .steward-fd-pill .steward-fd-actions{grid-area:actions}
 }
 @container steward-dock (max-width:760px){
   .steward-fd-pill .steward-fd-head{min-height:20px;padding:0 7px;gap:5px}
@@ -854,26 +864,19 @@ window.__ModuleLoader__.load({
   .steward-fd-pill .steward-fd-detail{font-size:11px}
   .steward-fd-pill .steward-fd-actions{gap:3px}
   .steward-fd-pill .steward-fd-btn{padding:0 6px}
-  .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.65fr) minmax(0,1fr) 78px}
   .steward-fd-pill .steward-fd-foot{min-height:20px;padding:0 8px;font-size:11px}
   .steward-fd-pill .steward-fd-foot-note{display:none}
-  /* 再窄一档：取消也收进「更多」，行内保留暂停/继续 + 更多。 */
-  .steward-fd-pill .steward-fd-actions .steward-fd-act-cancel{display:none}
 }
 @container steward-dock (max-width:680px){
-  .steward-fd-pill .steward-fd-row{padding-left:8px;padding-right:8px;column-gap:6px;grid-template-columns:20px minmax(0,1.65fr) minmax(0,1fr) 74px}
   .steward-fd-pill .steward-fd-btn{padding:0 5px}
 }
 @container steward-dock (max-width:520px){
-  .steward-fd-pill .steward-fd-row{padding-left:7px;padding-right:7px;column-gap:5px;grid-template-columns:20px minmax(0,1.65fr) minmax(0,1fr) 70px}
   .steward-fd-pill .steward-fd-actions{gap:3px}
   .steward-fd-pill .steward-fd-btn{padding:0 4px}
-  /* 很窄时只在行内保留「更多」入口，所有操作仍可在展开面板使用。 */
-  .steward-fd-pill .steward-fd-actions .steward-fd-act-pause, .steward-fd-pill .steward-fd-actions .steward-fd-act-resume{display:none}
 }
 @media (prefers-reduced-motion:reduce){.steward-fd-pill,.steward-fd-pill *{animation:none!important;transition:none!important}.steward-fd-pill .steward-fd-orb{will-change:auto!important}}
 /* 极窄遥测式状态条与操作层级 v0.3.3 */
-.steward-fd-pill .steward-fd-telemetry{gap:6px;min-height:26px;padding:3px 8px 3px 7px;background:var(--steward-head-bg);border-bottom:1px solid var(--steward-line)}
+.steward-fd-pill .steward-fd-telemetry{gap:6px;height:20px;min-height:20px;max-height:20px;padding:0 8px 0 7px;background:var(--steward-head-bg);border-bottom:1px solid var(--steward-line)}
 .steward-fd-pill[data-expanded="false"] .steward-fd-telemetry{border-bottom-color:transparent}
 .steward-fd-pill .steward-fd-telemetry:hover{background:var(--steward-head-hover)}
 .steward-fd-pill .steward-fd-orb{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:17px;height:17px;color:var(--steward-gray)}
@@ -882,27 +885,35 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-telemetry[data-mode="paused"] .steward-fd-orb{color:var(--steward-amber)}
 .steward-fd-pill .steward-fd-orb .steward-fd-orb-value{transition:stroke-dashoffset .45s linear}
 .steward-fd-pill .steward-fd-orb-pct{flex:0 0 auto;margin-left:-3px;min-width:23px;color:var(--steward-gray);font-size:10px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
-.steward-fd-pill .steward-fd-telemetry[data-mode="running"] .steward-fd-orb-pct{color:var(--steward-blue)}
 .steward-fd-pill .steward-fd-telemetry[data-mode="paused"] .steward-fd-orb-pct{color:var(--steward-amber)}
 /* 仅下载进行中让 17px 圆环闪烁：只动 transform/opacity（合成器属性），不触发布局；暂停、空闲与减少动效模式不跑动画。 */
 @keyframes steward-orb-blink{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.9)}}
 .steward-fd-pill .steward-fd-telemetry[data-mode="running"] .steward-fd-orb{animation:steward-orb-blink 1.4s ease-in-out infinite;will-change:transform,opacity}
 /* 圆环保留 17px 占位，外径 15.47px；3.2 的描边向内加粗，内孔由 11.73px 收到 10.03px。发光随语义状态变色。 */
-.steward-fd-pill.steward-fd-dark{--steward-orb-glow-blue:rgba(104,168,255,.94);--steward-orb-glow-amber:rgba(255,187,92,.92)}
-.steward-fd-pill.steward-fd-light{--steward-orb-glow-blue:rgba(37,99,235,.56);--steward-orb-glow-amber:rgba(217,140,38,.64)}
+.steward-fd-pill.steward-fd-dark{--steward-orb-glow-amber:rgba(255,187,92,.92);--steward-rgb-1:#35e7ff;--steward-rgb-2:#5b8cff;--steward-rgb-3:#b56bff;--steward-rgb-4:#ff5fd2;--steward-rgb-5:#ffb347}
+.steward-fd-pill.steward-fd-light{--steward-orb-glow-amber:rgba(217,140,38,.64);--steward-rgb-1:#0891b2;--steward-rgb-2:#2563eb;--steward-rgb-3:#7c3aed;--steward-rgb-4:#db2777;--steward-rgb-5:#d97706}
 .steward-fd-pill .steward-fd-orb svg{filter:none}
 /* 初始待机环只做轻微内收（外径 15.47→13.61px），一有下载或暂停待处理即恢复 17px 槽位内的完整尺寸。 */
 .steward-fd-pill .steward-fd-orb[data-state="idle"] svg{transform:scale(.88);transform-origin:center}
-.steward-fd-pill .steward-fd-telemetry[data-mode="running"] .steward-fd-orb svg{filter:drop-shadow(0 0 1.25px var(--steward-orb-glow-blue)) drop-shadow(0 0 3.5px var(--steward-orb-glow-blue))}
+/* 下载进行中：圆环、外发光与环后光晕一起循环 RGB 眩光色；暂停/空闲/减少动效仍保持各自语义色。 */
+@keyframes steward-orb-rgb{
+  0%,100%{color:var(--steward-rgb-1);filter:drop-shadow(0 0 1.25px var(--steward-rgb-1)) drop-shadow(0 0 3.75px var(--steward-rgb-1))}
+  20%{color:var(--steward-rgb-2);filter:drop-shadow(0 0 1.25px var(--steward-rgb-2)) drop-shadow(0 0 3.75px var(--steward-rgb-2))}
+  40%{color:var(--steward-rgb-3);filter:drop-shadow(0 0 1.25px var(--steward-rgb-3)) drop-shadow(0 0 3.75px var(--steward-rgb-3))}
+  60%{color:var(--steward-rgb-4);filter:drop-shadow(0 0 1.25px var(--steward-rgb-4)) drop-shadow(0 0 3.75px var(--steward-rgb-4))}
+  80%{color:var(--steward-rgb-5);filter:drop-shadow(0 0 1.25px var(--steward-rgb-5)) drop-shadow(0 0 3.75px var(--steward-rgb-5))}
+}
+@keyframes steward-orb-rgb-text{
+  0%,100%{color:var(--steward-rgb-1)}20%{color:var(--steward-rgb-2)}40%{color:var(--steward-rgb-3)}60%{color:var(--steward-rgb-4)}80%{color:var(--steward-rgb-5)}
+}
+.steward-fd-pill .steward-fd-telemetry[data-mode="running"] .steward-fd-orb{position:relative}
+.steward-fd-pill .steward-fd-telemetry[data-mode="running"] .steward-fd-orb svg{color:var(--steward-rgb-1);filter:drop-shadow(0 0 1.25px var(--steward-rgb-1)) drop-shadow(0 0 3.75px var(--steward-rgb-1));animation:steward-orb-rgb 3.2s linear infinite}
+.steward-fd-pill .steward-fd-telemetry[data-mode="running"] .steward-fd-orb-pct{color:var(--steward-rgb-1);animation:steward-orb-rgb-text 3.2s linear infinite}
 .steward-fd-pill .steward-fd-telemetry[data-mode="paused"] .steward-fd-orb svg{filter:drop-shadow(0 0 1.25px var(--steward-orb-glow-amber)) drop-shadow(0 0 3.5px var(--steward-orb-glow-amber))}
 .steward-fd-pill .steward-fd-rail-wrap{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:44px}
 .steward-fd-pill .steward-fd-rail{position:relative;display:flex;align-items:stretch;flex:1 1 auto;min-width:30px;height:6px;gap:3px;border-radius:99px;overflow:hidden}
 .steward-fd-pill .steward-fd-seg{position:relative;display:block;flex:1 1 0;min-width:0;height:100%;border-radius:99px;overflow:hidden;background:var(--steward-seg-track)}
 .steward-fd-pill .steward-fd-seg>i{display:block;height:100%;border-radius:inherit;background:var(--steward-blue-border);transition:width .45s linear,background-color .2s ease}
-.steward-fd-pill .steward-fd-seg[data-status="paused"]{background:var(--steward-amber-soft)}
-.steward-fd-pill .steward-fd-seg[data-status="failed"]{background:var(--steward-red-soft)}
-.steward-fd-pill .steward-fd-seg[data-status="paused"]>i{background:var(--steward-amber-border)}
-.steward-fd-pill .steward-fd-seg[data-status="failed"]>i{background:var(--steward-red-border)}
 /* 状态计数、清理与折叠按钮始终成组贴右：有活动任务时由进度轨的弹性空间推开，无进度轨时由这里的 auto 右边距接管。 */
 .steward-fd-pill .steward-fd-stats{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;margin-left:auto}
 .steward-fd-pill .steward-fd-stat{display:inline-flex;align-items:center;justify-content:center;gap:3px;height:18px;min-width:23px;padding:0 6px;border:0;border-radius:99px;background:transparent;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
@@ -912,44 +923,28 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-stat.is-bad{color:var(--steward-red);background:transparent}
 .steward-fd-pill .steward-fd-telemetry .steward-fd-chevron{width:14px;height:14px}
 .steward-fd-pill .steward-fd-chevron svg{width:14px;height:14px}
-.steward-fd-pill .steward-fd-filter-count{display:inline-flex;align-items:center;justify-content:center;min-width:15px;height:15px;margin-left:4px;padding:0 3px;border-radius:99px;background:var(--steward-control-bg);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:9px;font-weight:700;line-height:1;color:var(--steward-muted);vertical-align:1px}
+.steward-fd-pill .steward-fd-filter-count{display:inline-flex;align-items:center;justify-content:center;min-width:14px;height:14px;margin-left:3px;padding:0 3px;border-radius:99px;background:var(--steward-control-bg);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:9px;font-weight:700;line-height:1;color:var(--steward-muted);vertical-align:1px}
 .steward-fd-pill .steward-fd-filter[data-active="true"] .steward-fd-filter-count{background:var(--steward-blue-soft);color:var(--steward-blue)}
 .steward-fd-pill .steward-fd-more .steward-fd-act-p-remove{color:var(--steward-red)}
 .steward-fd-pill .steward-fd-actions .steward-fd-btn:disabled{color:var(--steward-faint);border-color:var(--steward-line);background:var(--steward-control-bg);opacity:.48;filter:grayscale(1)}
 @container steward-dock (max-width:860px){
   .steward-fd-pill .steward-fd-actions .steward-fd-act-switch{display:inline-flex}
-  .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.55fr) minmax(0,.95fr) 140px}
 }
 @container steward-dock (max-width:760px){
-  .steward-fd-pill .steward-fd-telemetry{gap:4px;padding:3px 6px 3px 5px}
+  .steward-fd-pill .steward-fd-telemetry{gap:4px;padding:0 6px 0 5px}
   .steward-fd-pill .steward-fd-stats{gap:4px}
   .steward-fd-pill .steward-fd-stat{min-width:21px;padding:0 5px}
-  .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.55fr) minmax(0,.95fr) 140px}
-  .steward-fd-pill .steward-fd-actions .steward-fd-act-cancel{display:inline-flex}
-}
-@container steward-dock (max-width:680px){
-  .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.55fr) minmax(0,.95fr) 140px;column-gap:5px}
-}
-@container steward-dock (max-width:520px){
-  .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.55fr) minmax(0,.95fr) 140px}
-  .steward-fd-pill .steward-fd-actions .steward-fd-act-cancel,.steward-fd-pill .steward-fd-actions .steward-fd-act-pause,.steward-fd-pill .steward-fd-actions .steward-fd-act-resume{display:inline-flex}
 }
 
 /* 清晰任务行：大小、速度、剩余时间分列；仅保留「更多」入口，所有操作集中到展开卡片。 */
-.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row{grid-template-columns:48px minmax(180px,1fr) 36px 88px 55px 50px 40px}
-.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row{padding-left:10px;padding-right:10px;column-gap:6px}
-.steward-fd-pill .steward-fd-size-wide{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:0;max-width:100%;text-align:center}
+.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row{grid-template-columns:48px minmax(180px,1fr) 36px 88px 55px 50px 40px;padding:0 10px;column-gap:6px}
 .steward-fd-pill .steward-fd-size-wide .steward-fd-amount{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-text-2);font-size:11px;line-height:12px;font-variant-numeric:tabular-nums}
 .steward-fd-pill .steward-fd-speed{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-blue);font-size:11px;font-weight:600;line-height:12px;font-variant-numeric:tabular-nums}
 .steward-fd-pill .steward-fd-speed-cell,.steward-fd-pill .steward-fd-eta-cell{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;font-size:11px;line-height:12px;font-variant-numeric:tabular-nums}
 .steward-fd-pill .steward-fd-speed-cell{color:var(--steward-blue);font-weight:600}
 .steward-fd-pill .steward-fd-eta-cell{color:var(--steward-text-2);font-weight:500}
 .steward-fd-pill .steward-fd-metric-empty{color:var(--steward-faint);font-weight:400}
-.steward-fd-pill .steward-fd-size-compact{display:none}
 .steward-fd-pill .steward-fd-actions .steward-fd-act-more{min-width:36px}
-.steward-fd-pill .steward-fd-more{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:18px;margin:0;padding:4.5px 10px;border:0;border-radius:0;background:var(--steward-more-bg)}
-/* 预留的滚动条槽位归子元素自己的盒子：透明右边框+等量负外边距把表头、每一行和「更多」的底色铺到槽位右缘，内容列宽不变且悬停能覆盖整条槽位，不拦截滚动条。 */
-.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row, .steward-fd-pill .steward-fd-more{margin-right:calc(0px - var(--steward-scroll-gutter,0px));border-right:var(--steward-scroll-gutter,0px) solid transparent;background-clip:border-box}
 .steward-fd-pill .steward-fd-more .steward-fd-btn{height:16px;padding:0 7px;border-radius:5px}
 .steward-fd-pill .steward-fd-more .steward-fd-act-pause{color:var(--steward-blue);border-color:var(--steward-blue-border);background:var(--steward-blue-soft)}
 .steward-fd-pill .steward-fd-more .steward-fd-act-resume{font-weight:600}
@@ -957,33 +952,19 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-more .steward-fd-act-p-remove:hover:not(:disabled){border-color:var(--steward-red-border);background:var(--steward-red-soft)}
 /* 七列在常规桌面停靠宽度（约 676px）即可完整显示；仅在更窄处退回「大小 / 速度」双行。 */
 @container steward-dock (max-width:660px){
-  .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.45fr) minmax(150px,1.05fr) 48px;column-gap:8px;min-height:30px}
   .steward-fd-pill .steward-fd-size-wide{display:none}
   .steward-fd-pill .steward-fd-speed-cell,.steward-fd-pill .steward-fd-eta-cell{display:none}
-  .steward-fd-pill .steward-fd-size-compact{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-width:0;max-width:100%;overflow:hidden;white-space:nowrap}
-  .steward-fd-pill .steward-fd-size-compact .steward-fd-amount{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:12px}
-  .steward-fd-pill .steward-fd-size-compact .steward-fd-speed{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:12px}
-  .steward-fd-pill .steward-fd-status{grid-area:status}
-  .steward-fd-pill .steward-fd-file{grid-area:file}
-  .steward-fd-pill .steward-fd-size{grid-area:size}
-  .steward-fd-pill .steward-fd-actions{grid-area:actions}
-  .steward-fd-pill .steward-fd-more{padding:4.5px 8px;gap:4px}
-  .steward-fd-pill .steward-fd-more .steward-fd-btn{height:16px;padding:0 6px}
-}
-@container steward-dock (max-width:520px){
-  .steward-fd-pill .steward-fd-row{grid-template-columns:20px minmax(0,1.35fr) minmax(134px,1.05fr) 48px;column-gap:5px}
 }
 
 /* ── 20px table rhythm: header, data rows, expanded actions and empty state all match the footer ── */
 .steward-fd-pill{--steward-table-row:20px}
 .steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-empty, .steward-fd-pill .steward-fd-row, .steward-fd-pill .steward-fd-more{height:var(--steward-table-row);min-height:var(--steward-table-row);max-height:var(--steward-table-row)}
-.steward-fd-pill .steward-fd-row{align-items:center;padding-top:0;padding-bottom:0;overflow:hidden}
-.steward-fd-pill .steward-fd-empty{padding-top:0;padding-bottom:0;font-size:11px;line-height:19px}
+.steward-fd-pill .steward-fd-row{overflow:hidden}
 .steward-fd-pill .steward-fd-row .steward-fd-status{height:16px;padding:0;gap:0;line-height:1}
 .steward-fd-pill .steward-fd-row .steward-fd-file{height:18px;border-radius:5px}
 .steward-fd-pill .steward-fd-row .steward-fd-file-fill{border-radius:5px 2px 2px 5px}
 .steward-fd-pill .steward-fd-row .steward-fd-file-fill[data-status="completed"]{border-radius:5px}
-.steward-fd-pill .steward-fd-row .steward-fd-file-name{padding:0 6px;line-height:18px}
+.steward-fd-pill .steward-fd-row .steward-fd-file-name{line-height:18px}
 .steward-fd-pill .steward-fd-row .steward-fd-pct, .steward-fd-pill .steward-fd-row .steward-fd-speed-cell, .steward-fd-pill .steward-fd-row .steward-fd-eta-cell{line-height:18px}
 .steward-fd-pill .steward-fd-row .steward-fd-size-wide{gap:0}
 .steward-fd-pill .steward-fd-row .steward-fd-size-wide .steward-fd-amount{line-height:18px}
@@ -992,40 +973,99 @@ window.__ModuleLoader__.load({
 .steward-fd-pill .steward-fd-row .steward-fd-actions .steward-fd-btn{border:0;background:transparent}
 .steward-fd-pill .steward-fd-row .steward-fd-file, .steward-fd-pill .steward-fd-row .steward-fd-file-fill, .steward-fd-pill .steward-fd-row .steward-fd-file-fill[data-status="completed"]{border-radius:0}
 /* Expanded actions stay on one compact line; only on extreme widths do they scroll horizontally instead of growing taller. */
-.steward-fd-pill .steward-fd-more{flex-wrap:nowrap;align-items:center;gap:4px;padding:1px 10px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
 .steward-fd-pill .steward-fd-more::-webkit-scrollbar{display:none}
-.steward-fd-pill .steward-fd-more .steward-fd-btn{height:16px;padding:0 7px}
-.steward-fd-pill .steward-fd-scroll{max-height:160px}
 @container steward-dock (max-width:660px){
   .steward-fd-pill .steward-fd-scroll{max-height:140px}
-  .steward-fd-pill .steward-fd-row .steward-fd-status{width:16px;height:16px;padding:0;border-radius:4px}
   .steward-fd-pill .steward-fd-row .steward-fd-size{display:flex;align-items:center;justify-content:center;line-height:18px}
   /* Size and speed share one line inside the 20px row instead of stacking into a 25px block. */
-  .steward-fd-pill .steward-fd-size-compact{display:flex;flex-direction:row;align-items:center;justify-content:center;gap:5px;min-width:0;max-width:100%;height:18px;overflow:hidden;white-space:nowrap}
+  .steward-fd-pill .steward-fd-size-compact{display:flex;flex-direction:row;align-items:center;justify-content:center;gap:5px;min-width:0;max-width:100%;height:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-text-2);font-size:11px;line-height:20px;font-variant-numeric:tabular-nums}
   .steward-fd-pill .steward-fd-size-compact .steward-fd-amount, .steward-fd-pill .steward-fd-size-compact .steward-fd-speed{flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;line-height:18px}
-  .steward-fd-pill .steward-fd-more{padding:1px 8px;gap:4px}
   .steward-fd-pill .steward-fd-more .steward-fd-btn{height:16px;padding:0 6px}
-}
-/* Telemetry joins the 20px row rhythm; the search/filter bar keeps a 24px lane with slimmer 18px controls centered inside. */
-.steward-fd-pill .steward-fd-telemetry{height:20px;min-height:20px;max-height:20px;padding:0 8px 0 7px}
-.steward-fd-pill .steward-fd-tools{height:24px;min-height:24px;max-height:24px;flex-wrap:nowrap;gap:6px;padding:0 10px;overflow:hidden}
-.steward-fd-pill .steward-fd-search{flex:1 1 150px;min-width:80px;height:18px;padding:0 8px;border-radius:6px;font-size:11px}
-.steward-fd-pill .steward-fd-filters{display:flex;gap:3px;flex:0 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
-.steward-fd-pill .steward-fd-filters::-webkit-scrollbar{display:none}
-.steward-fd-pill .steward-fd-filter{flex:0 0 auto;height:18px;padding:0 7px;border-radius:5px;line-height:16px}
-.steward-fd-pill .steward-fd-filter-count{height:14px;min-width:14px;margin-left:3px}
-@container steward-dock (max-width:760px){
-  .steward-fd-pill .steward-fd-telemetry{padding:0 6px 0 5px}
 }
 @container steward-dock (max-width:520px){
   /* Keep both the filename and the compact size + speed readout legible on one line. */
-  .steward-fd-pill .steward-fd-row{grid-template-columns:18px minmax(0,1fr) minmax(0,124px) 44px;column-gap:4px;padding-left:8px;padding-right:8px}
   .steward-fd-pill .steward-fd-row .steward-fd-size-compact{gap:3px}
   .steward-fd-pill .steward-fd-row .steward-fd-size-compact .steward-fd-amount, .steward-fd-pill .steward-fd-row .steward-fd-size-compact .steward-fd-speed{font-size:10.5px;letter-spacing:-.005em}
 }
-.steward-fd-pill .steward-fd-used-badge{position:absolute;left:4px;top:50%;z-index:2;display:inline-flex;align-items:center;height:14px;padding:0 5px;border-radius:4px;border:1px solid var(--steward-blue-border);background:var(--steward-bg);color:var(--steward-blue);font-size:9px;font-weight:600;line-height:1;white-space:nowrap;pointer-events:none;transform:translateY(-50%)}
-.steward-fd-pill .steward-fd-used-badge[data-usage="cleaned"]{border-color:var(--steward-control-border);color:var(--steward-muted)}
-.steward-fd-pill .steward-fd-row .steward-fd-file-name.has-usage{padding-left:43px;padding-right:4px}
+.steward-fd-pill .steward-fd-used-badge{position:static;display:inline-flex;align-items:center;flex:0 0 auto;height:14px;margin-left:2px;padding:0 5px;border:1px solid var(--steward-task-border,var(--steward-blue-border));border-radius:4px;background:var(--steward-task-soft,var(--steward-blue-soft));color:var(--steward-task-text,var(--steward-blue));font-size:9px;font-weight:600;line-height:1;white-space:nowrap;pointer-events:none}
+.steward-fd-pill .steward-fd-used-badge[data-usage="cleaned"]{background:var(--steward-gray-soft);border-color:var(--steward-control-border);color:var(--steward-muted)}
+/* ── A-style task cards: full-height square left rail, compact two-line rows ── */
+.steward-fd-pill.steward-fd-dark{
+  --steward-card-bg:rgba(150,166,205,.035);--steward-card-hover:rgba(150,166,205,.065);
+  --steward-tone-0:#5B9DFF;--steward-tone-0-soft:rgba(91,157,255,.15);--steward-tone-0-fill:rgba(91,157,255,.27);--steward-tone-0-edge:#86bbff;--steward-tone-0-border:rgba(91,157,255,.46);--steward-tone-0-text:#a9ceff;
+  --steward-tone-1:#33C6C9;--steward-tone-1-soft:rgba(51,198,201,.15);--steward-tone-1-fill:rgba(51,198,201,.24);--steward-tone-1-edge:#72e0e2;--steward-tone-1-border:rgba(51,198,201,.45);--steward-tone-1-text:#8fe6e8;
+  --steward-tone-2:#A485FF;--steward-tone-2-soft:rgba(164,133,255,.16);--steward-tone-2-fill:rgba(164,133,255,.25);--steward-tone-2-edge:#bea8ff;--steward-tone-2-border:rgba(164,133,255,.46);--steward-tone-2-text:#ccbaff;
+  --steward-tone-3:#F28CB1;--steward-tone-3-soft:rgba(242,140,177,.15);--steward-tone-3-fill:rgba(242,140,177,.23);--steward-tone-3-edge:#f7aec7;--steward-tone-3-border:rgba(242,140,177,.45);--steward-tone-3-text:#ffb9d1;
+  --steward-tone-4:#FFB454;--steward-tone-4-soft:rgba(255,180,84,.15);--steward-tone-4-fill:rgba(255,180,84,.23);--steward-tone-4-edge:#ffcb7e;--steward-tone-4-border:rgba(255,180,84,.45);--steward-tone-4-text:#ffd39a;
+}
+.steward-fd-pill.steward-fd-light{
+  --steward-card-bg:rgba(90,113,162,.035);--steward-card-hover:rgba(90,113,162,.06);
+  --steward-tone-0:#2563EB;--steward-tone-0-soft:rgba(37,99,235,.09);--steward-tone-0-fill:rgba(37,99,235,.18);--steward-tone-0-edge:#2563EB;--steward-tone-0-border:rgba(37,99,235,.32);--steward-tone-0-text:#1d4fc4;
+  --steward-tone-1:#0E9297;--steward-tone-1-soft:rgba(14,146,151,.09);--steward-tone-1-fill:rgba(14,146,151,.18);--steward-tone-1-edge:#0E9297;--steward-tone-1-border:rgba(14,146,151,.34);--steward-tone-1-text:#0a6e73;
+  --steward-tone-2:#7455D9;--steward-tone-2-soft:rgba(116,85,217,.09);--steward-tone-2-fill:rgba(116,85,217,.18);--steward-tone-2-edge:#7455D9;--steward-tone-2-border:rgba(116,85,217,.34);--steward-tone-2-text:#5a3dbd;
+  --steward-tone-3:#CA4F84;--steward-tone-3-soft:rgba(202,79,132,.09);--steward-tone-3-fill:rgba(202,79,132,.17);--steward-tone-3-edge:#CA4F84;--steward-tone-3-border:rgba(202,79,132,.32);--steward-tone-3-text:#a73869;
+  --steward-tone-4:#B86A12;--steward-tone-4-soft:rgba(184,106,18,.09);--steward-tone-4-fill:rgba(184,106,18,.17);--steward-tone-4-edge:#B86A12;--steward-tone-4-border:rgba(184,106,18,.32);--steward-tone-4-text:#8d4e08;
+}
+.steward-fd-pill .steward-fd-row-wrap[data-tone="0"], .steward-fd-pill .steward-fd-seg[data-tone="0"]{--steward-task:var(--steward-tone-0);--steward-task-soft:var(--steward-tone-0-soft);--steward-task-fill:var(--steward-tone-0-fill);--steward-task-edge:var(--steward-tone-0-edge);--steward-task-border:var(--steward-tone-0-border);--steward-task-text:var(--steward-tone-0-text)}
+.steward-fd-pill .steward-fd-row-wrap[data-tone="1"], .steward-fd-pill .steward-fd-seg[data-tone="1"]{--steward-task:var(--steward-tone-1);--steward-task-soft:var(--steward-tone-1-soft);--steward-task-fill:var(--steward-tone-1-fill);--steward-task-edge:var(--steward-tone-1-edge);--steward-task-border:var(--steward-tone-1-border);--steward-task-text:var(--steward-tone-1-text)}
+.steward-fd-pill .steward-fd-row-wrap[data-tone="2"], .steward-fd-pill .steward-fd-seg[data-tone="2"]{--steward-task:var(--steward-tone-2);--steward-task-soft:var(--steward-tone-2-soft);--steward-task-fill:var(--steward-tone-2-fill);--steward-task-edge:var(--steward-tone-2-edge);--steward-task-border:var(--steward-tone-2-border);--steward-task-text:var(--steward-tone-2-text)}
+.steward-fd-pill .steward-fd-row-wrap[data-tone="3"], .steward-fd-pill .steward-fd-seg[data-tone="3"]{--steward-task:var(--steward-tone-3);--steward-task-soft:var(--steward-tone-3-soft);--steward-task-fill:var(--steward-tone-3-fill);--steward-task-edge:var(--steward-tone-3-edge);--steward-task-border:var(--steward-tone-3-border);--steward-task-text:var(--steward-tone-3-text)}
+.steward-fd-pill .steward-fd-row-wrap[data-tone="4"], .steward-fd-pill .steward-fd-seg[data-tone="4"]{--steward-task:var(--steward-tone-4);--steward-task-soft:var(--steward-tone-4-soft);--steward-task-fill:var(--steward-tone-4-fill);--steward-task-edge:var(--steward-tone-4-edge);--steward-task-border:var(--steward-tone-4-border);--steward-task-text:var(--steward-tone-4-text)}
+/* Header is a sibling above the scroll lane, so its solid background spans the
+   full panel width edge to edge, scrollbars start below it, and scrolled rows
+   can never paint over it. 19px side padding matches 7px lane padding + row padding. */
+.steward-fd-pill .steward-fd-scroll{padding:0 7px 5px}
+.steward-fd-pill .steward-fd-cols, .steward-fd-pill .steward-fd-row, .steward-fd-pill .steward-fd-more{margin-right:0;border-right:0}
+.steward-fd-pill .steward-fd-cols{margin:0;padding-left:19px;padding-right:19px}
+.steward-fd-pill .steward-fd-row-wrap{position:relative;flex:0 0 auto;min-width:0;margin:0 0 4px;border-radius:0;background:var(--steward-card-bg);box-shadow:inset 0 0 0 1px var(--steward-line);transition:background-color .14s ease,box-shadow .14s ease}
+.steward-fd-pill .steward-fd-row-wrap:last-child{margin-bottom:0}
+.steward-fd-pill .steward-fd-row-wrap::before{content:"";position:absolute;left:0;top:0;bottom:0;z-index:4;width:3px;border-radius:0;background:var(--steward-task,var(--steward-blue));pointer-events:none}
+.steward-fd-pill .steward-fd-row-wrap:hover{box-shadow:inset 0 0 0 1px var(--steward-task-border,var(--steward-line))}
+.steward-fd-pill .steward-fd-row-wrap:hover:not([data-expanded="true"]){background:var(--steward-card-hover)}
+.steward-fd-pill .steward-fd-row-wrap[data-expanded="true"]{background:linear-gradient(90deg,var(--steward-task-soft,var(--steward-blue-soft)),transparent 28%),var(--steward-card-bg);box-shadow:inset 0 0 0 1px var(--steward-task-border,var(--steward-blue-border))}
+.steward-fd-pill .steward-fd-row{padding-left:12px;padding-right:6px;border-bottom:0;background:transparent}
+.steward-fd-pill .steward-fd-more{position:relative;display:flex;flex-wrap:nowrap;align-items:center;gap:4px;margin:0;padding:1px 6px 1px 11px;border:0;border-top:1px solid var(--steward-line);border-radius:0;background:var(--steward-more-bg);overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.steward-fd-pill .steward-fd-row .steward-fd-file-name{flex:1 1 auto;width:auto;padding:0 6px 0 5px;text-align:left;display:flex;align-items:center}
+.steward-fd-pill .steward-fd-file-stem{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.steward-fd-pill .steward-fd-file-ext{flex:0 0 auto}
+.steward-fd-pill .steward-fd-row .steward-fd-file-name.has-usage{padding-left:5px;padding-right:6px}
+.steward-fd-pill .steward-fd-row-wrap .steward-fd-file-fill[data-status="downloading"]:not([data-storage="missing"]), .steward-fd-pill .steward-fd-row-wrap .steward-fd-file-fill[data-status="queued"]:not([data-storage="missing"]), .steward-fd-pill .steward-fd-row-wrap .steward-fd-file-fill[data-status="connecting"]:not([data-storage="missing"]){background:var(--steward-task-fill,var(--steward-fill-blue))}
+.steward-fd-pill .steward-fd-row-wrap .steward-fd-file-fill[data-partial="true"][data-status="downloading"]:not([data-storage="missing"]), .steward-fd-pill .steward-fd-row-wrap .steward-fd-file-fill[data-partial="true"][data-status="queued"]:not([data-storage="missing"]), .steward-fd-pill .steward-fd-row-wrap .steward-fd-file-fill[data-partial="true"][data-status="connecting"]:not([data-storage="missing"]){box-shadow:inset -1.5px 0 0 var(--steward-task-edge,var(--steward-edge-blue))}
+.steward-fd-pill .steward-fd-row-wrap[data-status="downloading"] .steward-fd-status, .steward-fd-pill .steward-fd-row-wrap[data-status="queued"] .steward-fd-status, .steward-fd-pill .steward-fd-row-wrap[data-status="connecting"] .steward-fd-status, .steward-fd-pill .steward-fd-row-wrap[data-status="downloading"] .steward-fd-pct, .steward-fd-pill .steward-fd-row-wrap[data-status="queued"] .steward-fd-pct, .steward-fd-pill .steward-fd-row-wrap[data-status="connecting"] .steward-fd-pct{color:var(--steward-task-text,var(--steward-blue))}
+.steward-fd-pill .steward-fd-seg[data-tone="0"], .steward-fd-pill .steward-fd-seg[data-tone="1"], .steward-fd-pill .steward-fd-seg[data-tone="2"], .steward-fd-pill .steward-fd-seg[data-tone="3"], .steward-fd-pill .steward-fd-seg[data-tone="4"]{background:var(--steward-task-soft,var(--steward-seg-track))}
+.steward-fd-pill .steward-fd-seg[data-tone="0"]>i, .steward-fd-pill .steward-fd-seg[data-tone="1"]>i, .steward-fd-pill .steward-fd-seg[data-tone="2"]>i, .steward-fd-pill .steward-fd-seg[data-tone="3"]>i, .steward-fd-pill .steward-fd-seg[data-tone="4"]>i{background:var(--steward-task,var(--steward-blue-border))}
+.steward-fd-pill .steward-fd-seg[data-status="paused"]{background:var(--steward-amber-soft)}
+.steward-fd-pill .steward-fd-seg[data-status="paused"]>i{background:var(--steward-amber-border)}
+.steward-fd-pill .steward-fd-seg[data-status="failed"]{background:var(--steward-red-soft)}
+.steward-fd-pill .steward-fd-seg[data-status="failed"]>i{background:var(--steward-red-border)}
+@container steward-dock (max-width:520px){
+  .steward-fd-pill .steward-fd-cols{padding-left:16px;padding-right:18px}
+  .steward-fd-pill .steward-fd-row{padding-left:9px;padding-right:5px}
+  .steward-fd-pill .steward-fd-more{padding-left:9px;padding-right:5px}
+}
+/* Narrow layout keeps the readable status text (never an icon-only badge) and gives the
+   reclaimed action track back to the filename. Row height and 4px card spacing are unchanged. */
+@container steward-dock (max-width:660px){
+  .steward-fd-pill .steward-fd-row .steward-fd-status{justify-self:center;justify-content:center;width:100%;height:16px;padding:0;border-radius:0;background:transparent;text-align:center}
+  .steward-fd-pill .steward-fd-status-label{display:inline}
+  .steward-fd-pill .steward-fd-row{grid-template-columns:46px minmax(0,1.65fr) minmax(0,1fr) 48px;column-gap:8px}
+}
+@container steward-dock (max-width:520px){
+  .steward-fd-pill .steward-fd-row{grid-template-columns:46px minmax(0,1fr) minmax(0,120px) 42px;column-gap:4px}
+}
+/* Extreme narrow width: reclaim space from status, size and actions so the whole filename
+   (including its extension) stays readable; when it still cannot fit, only the stem
+   ellipsizes and the extension remains pinned at the end. Row height and 4px spacing stay intact. */
+@container steward-dock (max-width:480px){
+  .steward-fd-pill .steward-fd-row{grid-template-columns:28px minmax(0,1fr) minmax(0,116px) 38px;column-gap:3px}
+  .steward-fd-pill .steward-fd-row .steward-fd-status{font-size:10.5px}
+  .steward-fd-pill .steward-fd-row .steward-fd-status-label{display:none}
+  .steward-fd-pill .steward-fd-row .steward-fd-status{justify-content:center;width:100%}
+  .steward-fd-pill .steward-fd-row .steward-fd-status-icon{display:inline-flex}
+  .steward-fd-pill .steward-fd-row .steward-fd-file-name{font-size:10.5px;padding-right:3px}
+  .steward-fd-pill .steward-fd-row .steward-fd-file-name.has-usage{padding-right:3px}
+  .steward-fd-pill .steward-fd-used-badge{padding:0 3px}
+}
     `
 
     // Confirmation dialog styles live with StewardConfirm itself (not with the
@@ -1040,6 +1080,7 @@ window.__ModuleLoader__.load({
   --steward-blue:#83b5ff;--steward-blue-soft:rgba(94,158,255,.13);--steward-blue-border:rgba(123,176,255,.32);
   --steward-amber:#f3bd67;--steward-amber-soft:rgba(243,189,103,.11);--steward-amber-border:rgba(243,189,103,.27);
   --steward-red:#f68c95;--steward-red-soft:rgba(246,140,149,.10);--steward-red-border:rgba(246,140,149,.26);
+  --steward-modal-bg:#202536;--steward-modal-border:rgba(170,185,224,.17);--steward-modal-backdrop:rgba(4,7,15,.62);--steward-modal-shadow:0 22px 52px rgba(0,0,0,.55),0 3px 10px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.065);--steward-modal-danger-bg:#f48d99;--steward-modal-danger-hover:#ffa1ab;--steward-modal-danger-text:#2a0d13;
 }
 .steward-fd-confirm.steward-fd-light{
   --steward-text:#20283b;--steward-text-2:#455470;
@@ -1050,7 +1091,6 @@ window.__ModuleLoader__.load({
 }
 .steward-fd-confirm-backdrop{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--steward-modal-backdrop);-webkit-backdrop-filter:blur(3px) saturate(.92);backdrop-filter:blur(3px) saturate(.92);animation:steward-confirm-fade .16s ease-out both}
 .steward-fd-confirm{--steward-modal-bg:#ffffff;--steward-modal-border:rgba(66,86,130,.16);--steward-modal-backdrop:rgba(30,42,72,.26);--steward-modal-shadow:0 16px 40px rgba(30,45,85,.2),0 3px 10px rgba(30,45,85,.08),inset 0 1px 0 rgba(255,255,255,.95);--steward-modal-danger-bg:#b83242;--steward-modal-danger-hover:#a02636;--steward-modal-danger-text:#ffffff;font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",ui-sans-serif,system-ui,sans-serif;font-size:12px;line-height:1.45;font-variant-numeric:tabular-nums;color:var(--steward-text)}
-.steward-fd-confirm.steward-fd-dark{--steward-modal-bg:#202536;--steward-modal-border:rgba(170,185,224,.17);--steward-modal-backdrop:rgba(4,7,15,.62);--steward-modal-shadow:0 22px 52px rgba(0,0,0,.55),0 3px 10px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.065);--steward-modal-danger-bg:#f48d99;--steward-modal-danger-hover:#ffa1ab;--steward-modal-danger-text:#2a0d13}
 .steward-fd-confirm, .steward-fd-confirm *{box-sizing:border-box}
 .steward-fd-confirm-card{position:relative;width:min(320px,100%);max-height:calc(100dvh - 24px);overflow:auto;padding:14px 15px 13px;border:1px solid var(--steward-modal-border);border-radius:14px;background:var(--steward-modal-bg);color:var(--steward-text);box-shadow:var(--steward-modal-shadow);outline:none;animation:steward-confirm-rise .2s cubic-bezier(.2,.8,.2,1) both;--confirm-accent:var(--steward-amber);--confirm-soft:var(--steward-amber-soft);--confirm-border:var(--steward-amber-border)}
 .steward-fd-confirm-card[data-tone="danger"]{--confirm-accent:var(--steward-red);--confirm-soft:var(--steward-red-soft);--confirm-border:var(--steward-red-border)}
@@ -1075,11 +1115,11 @@ window.__ModuleLoader__.load({
 @media (max-width:430px){.steward-fd-confirm-backdrop{padding:10px}.steward-fd-confirm-card{width:min(312px,100%);padding:13px 13px 12px;border-radius:13px}.steward-fd-confirm-btn{flex:1 1 0;min-width:0;height:32px}}
 /* ── approved cleanup dialogs: inline icon + compact list with bounded height ── */
 .steward-fd-cleanup-backdrop{overflow:auto;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none}
-.steward-fd-confirm-backdrop.steward-fd-cleanup-backdrop{background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none}
-.steward-fd-cleanup-card{position:relative;display:flex;flex-direction:column;width:min(450px,100%);max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);max-height:100%;margin:auto;overflow:auto;padding:15px 18px 13px;border:1px solid var(--steward-modal-border);border-radius:16px;background:var(--steward-modal-bg);color:var(--steward-text);box-shadow:0 20px 55px rgba(15,23,42,.26),0 6px 16px rgba(15,23,42,.12),var(--steward-modal-shadow);outline:none;animation:steward-confirm-rise .2s cubic-bezier(.2,.8,.2,1) both}
+.steward-fd-cleanup-card{position:relative;display:flex;flex-direction:column;width:min(400px,100%);max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);max-height:100%;margin:auto;overflow:auto;padding:15px 16px 13px;border:1px solid var(--steward-modal-border);border-radius:16px;background:var(--steward-modal-bg);color:var(--steward-text);box-shadow:0 20px 55px rgba(15,23,42,.26),0 6px 16px rgba(15,23,42,.12),var(--steward-modal-shadow);outline:none;animation:steward-confirm-rise .2s cubic-bezier(.2,.8,.2,1) both}
 .steward-fd-confirm.steward-fd-dark .steward-fd-cleanup-card{box-shadow:0 24px 60px rgba(0,0,0,.62),0 6px 18px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.065)}
 .steward-fd-cleanup-card[data-kind="clear"]{width:min(400px,100%)}
-.steward-fd-cleanup-head,.steward-fd-cleanup-desc,.steward-fd-cleanup-stat,.steward-fd-cleanup-note,.steward-fd-cleanup-options,.steward-fd-cleanup-warn,.steward-fd-cleanup-actions{flex:0 0 auto}
+.steward-fd-cleanup-card[data-view="cleanup"]{width:min(400px,100%);height:min(352px,calc(100vh - 32px));height:min(352px,calc(100dvh - 32px));max-height:100%;overflow:hidden}
+.steward-fd-cleanup-head,.steward-fd-cleanup-desc,.steward-fd-cleanup-stat,.steward-fd-cleanup-note,.steward-fd-cleanup-actions{flex:0 0 auto}
 .steward-fd-cleanup-head{display:flex;align-items:center;gap:8px;margin-bottom:5px;min-width:0}
 .steward-fd-cleanup-glyph{display:flex;align-items:center;justify-content:center;flex:0 0 auto;width:26px;height:26px;border-radius:8px;background:var(--steward-control-bg);color:var(--steward-muted)}
 .steward-fd-cleanup-glyph[data-tone="danger"]{background:var(--steward-red-soft);color:var(--steward-red)}
@@ -1091,41 +1131,64 @@ window.__ModuleLoader__.load({
 .steward-fd-cleanup-stat b{font-size:12px;font-weight:700;color:var(--steward-text);white-space:nowrap}
 .steward-fd-cleanup-stat[data-tone="danger"] b{color:var(--steward-red)}
 .steward-fd-cleanup-note{padding:6px 9px;margin-bottom:9px;border:1px dashed var(--steward-control-border);border-radius:9px;background:var(--steward-control-bg);color:var(--steward-muted);font-size:10px;line-height:1.45}
-.steward-fd-cleanup-list{flex:0 1 auto;min-height:0;max-height:min(156px,30vh);max-height:min(156px,30dvh);overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--steward-control-border);border-radius:9px;margin-bottom:8px;background:transparent;scrollbar-width:thin}
+.steward-fd-cleanup-list{flex:0 1 auto;min-height:0;max-height:min(156px,30vh);max-height:min(156px,30dvh);overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--steward-control-border);border-radius:9px;margin-bottom:8px;background:transparent;scrollbar-width:thin;scrollbar-color:var(--steward-control-border) transparent}
 .steward-fd-cleanup-list::-webkit-scrollbar{width:6px}
+.steward-fd-cleanup-list::-webkit-scrollbar-button{display:none}
 .steward-fd-cleanup-list::-webkit-scrollbar-thumb{border-radius:99px;background:var(--steward-control-border)}
-.steward-fd-cleanup-row{display:flex;align-items:center;gap:8px;width:100%;min-width:0;padding:6px 9px;border:0;border-bottom:1px solid var(--steward-line);border-radius:0;background:transparent;color:var(--steward-text-2);font-family:inherit;font-size:11px;line-height:1.3;text-align:left;cursor:pointer}
+.steward-fd-cleanup-row{display:flex;align-items:center;gap:6px;width:100%;min-width:0;min-height:26px;padding:3px 7px;border:0;border-bottom:1px solid var(--steward-line);border-radius:0;background:transparent;color:var(--steward-text-2);font-family:inherit;font-size:11px;line-height:1.25;text-align:left;cursor:pointer}
 .steward-fd-cleanup-row:last-child{border-bottom:0}
 .steward-fd-cleanup-row:hover{background:var(--steward-control-bg)}
 .steward-fd-cleanup-row:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:-1px}
 .steward-fd-check{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:14px;height:14px;border:1.5px solid var(--steward-control-border);border-radius:4px;background:transparent}
 .steward-fd-check[data-checked="true"]{border-color:var(--steward-red);background:var(--steward-red)}
 .steward-fd-check[data-checked="true"]::after{content:"";width:6.5px;height:3.5px;border-left:1.6px solid #fff;border-bottom:1.6px solid #fff;transform:rotate(-45deg) translate(1px,-1px)}
-.steward-fd-cleanup-file{display:flex;flex:1 1 auto;flex-direction:column;gap:2px;min-width:0}
-.steward-fd-cleanup-file b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-text);font-size:11px;font-weight:600}
-.steward-fd-cleanup-file small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-muted);font-size:10px}
-.steward-fd-cleanup-size{flex:0 0 auto;color:var(--steward-muted);font-size:10px;font-variant-numeric:tabular-nums}
-.steward-fd-cleanup-options{display:flex;flex-direction:column;gap:5px;margin:7px 0 8px}
-.steward-fd-cleanup-opt{display:flex;align-items:center;gap:7px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--steward-text-2);font-family:inherit;font-size:11px;line-height:1.35;text-align:left;cursor:pointer}
-.steward-fd-cleanup-opt.is-static{cursor:default}
-button.steward-fd-cleanup-opt:hover{color:var(--steward-text)}
-button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:2px}
-.steward-fd-radio{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:13px;height:13px;border:1.5px solid var(--steward-control-border);border-radius:50%}
-.steward-fd-radio[data-checked="true"]{border-color:var(--steward-red)}
-.steward-fd-radio[data-checked="true"]::after{content:"";width:6.5px;height:6.5px;border-radius:50%;background:var(--steward-red)}
-.steward-fd-cleanup-warn{padding:6px 9px;border:1px dashed var(--steward-control-border);border-radius:9px;background:var(--steward-control-bg);color:var(--steward-muted);font-size:10px;line-height:1.45}
-.steward-fd-cleanup-actions{display:flex;flex:0 0 auto;gap:8px;margin-top:9px}
+.steward-fd-cleanup-file{display:flex;flex:1 1 auto;align-items:baseline;gap:5px;min-width:0}
+.steward-fd-cleanup-file b{display:block;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-text);font-size:10.5px;font-weight:600;line-height:1.35}
+.steward-fd-cleanup-file small{display:block;flex:0 1 auto;max-width:42%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-muted);font-size:9.5px;line-height:1.3}
+.steward-fd-cleanup-size{flex:0 0 auto;color:var(--steward-muted);font-size:9.5px;line-height:1.3;font-variant-numeric:tabular-nums}
+.steward-fd-cleanup-card[data-view="cleanup"] .steward-fd-cleanup-head{margin-bottom:8px}
+.steward-fd-cleanup-sections{display:flex;flex-direction:column;gap:7px;flex:0 1 auto;min-height:0}
+.steward-fd-cleanup-card[data-view="cleanup"] .steward-fd-cleanup-sections{flex:1 1 auto;overflow:hidden}
+.steward-fd-cleanup-section{flex:0 1 auto;min-height:0;min-width:0;padding:8px 9px;border:1px solid var(--steward-control-border);border-radius:10px;background:var(--steward-control-bg)}
+.steward-fd-cleanup-section[data-section="tasks"]{flex:0 0 auto;padding:6px 8px;background:transparent}
+.steward-fd-cleanup-task-row{display:flex;align-items:center;gap:8px;min-width:0}
+.steward-fd-cleanup-task-btn{display:inline-flex;flex:0 0 auto;align-items:center;justify-content:center;height:25px;padding:0 10px;border:1px solid var(--steward-blue-border);border-radius:8px;background:var(--steward-blue-soft);color:var(--steward-blue);font-family:inherit;font-size:11px;font-weight:650;line-height:1;white-space:nowrap;cursor:pointer;transition:filter .14s ease,opacity .14s ease}
+.steward-fd-cleanup-task-btn:hover:not(:disabled){filter:brightness(1.06)}
+.steward-fd-cleanup-task-btn:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:2px}
+.steward-fd-cleanup-task-btn:disabled{opacity:.45;cursor:not-allowed}
+.steward-fd-cleanup-task-hint{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-muted);font-size:10px;line-height:1.35}
+.steward-fd-cleanup-section[data-section="files"]{display:flex;flex:1 1 auto;flex-direction:column;min-height:0;padding:7px 8px 6px;overflow:hidden}
+.steward-fd-cleanup-section-head{display:flex;flex:0 0 auto;align-items:center;justify-content:space-between;gap:8px;min-width:0;margin-bottom:2px}
+.steward-fd-cleanup-section-title{color:var(--steward-text);font-size:11.5px;font-weight:700;line-height:1.35}
+.steward-fd-cleanup-section-desc{flex:0 0 auto;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-text-2);font-size:10px;line-height:1.4}
+.steward-fd-cleanup-section[data-section="files"] .steward-fd-cleanup-section-desc{margin-bottom:4px}
+.steward-fd-cleanup-section .steward-fd-cleanup-list{margin-bottom:0;background:var(--steward-modal-bg)}
+.steward-fd-cleanup-section[data-section="files"] .steward-fd-cleanup-list{flex:1 1 auto;min-height:0;max-height:none;margin-bottom:0;overflow-y:auto}
+.steward-fd-cleanup-files-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:0 0 auto;min-width:0;margin-top:4px}
+.steward-fd-cleanup-foot-tools{display:inline-flex;align-items:center;gap:5px;min-width:0}
+.steward-fd-cleanup-selectall{display:inline-flex;flex:0 0 auto;align-items:center;justify-content:center;gap:5px;height:22px;padding:0 7px;border:1px solid var(--steward-control-border);border-radius:6px;background:transparent;color:var(--steward-text-2);font-family:inherit;font-size:10px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,color .14s ease,border-color .14s ease}
+.steward-fd-cleanup-selectall:hover{background:var(--steward-control-bg);color:var(--steward-text)}
+.steward-fd-cleanup-selectall:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:2px}
+.steward-fd-cleanup-removerecords{display:inline-flex;flex:0 0 auto;align-items:center;justify-content:center;gap:5px;height:22px;padding:0 4px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--steward-text-2);font-family:inherit;font-size:10px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,color .14s ease,border-color .14s ease}
+.steward-fd-cleanup-removerecords:hover{background:var(--steward-control-bg);color:var(--steward-text)}
+.steward-fd-cleanup-removerecords:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:2px}
+.steward-fd-cleanup-selectall .steward-fd-check, .steward-fd-cleanup-removerecords .steward-fd-check{width:12px;height:12px;border-radius:3px}
+.steward-fd-cleanup-selectall .steward-fd-check[data-checked="true"]::after, .steward-fd-cleanup-removerecords .steward-fd-check[data-checked="true"]::after{width:5.5px;height:3px;border-left-width:1.4px;border-bottom-width:1.4px}
+.steward-fd-cleanup-selected{flex:0 0 auto;color:var(--steward-red);font-size:10px;font-weight:650;line-height:1.3;white-space:nowrap;font-variant-numeric:tabular-nums}
+.steward-fd-cleanup-selected[data-selected-empty="true"]{color:var(--steward-muted);font-weight:500}
+.steward-fd-cleanup-empty{padding:2px 0;color:var(--steward-muted);font-size:10.5px;line-height:1.5}
+.steward-fd-cleanup-actions{display:flex;flex:0 0 auto;gap:7px;margin-top:8px}
 .steward-fd-cleanup-btn{display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 12px;border:1px solid var(--steward-control-border);border-radius:9px;background:var(--steward-control-bg);color:var(--steward-text-2);font-family:inherit;font-size:11.5px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background-color .14s ease,border-color .14s ease,color .14s ease,transform .08s ease}
 .steward-fd-cleanup-btn:hover{background:var(--steward-control-hover);color:var(--steward-text)}
 .steward-fd-cleanup-btn:active{transform:translateY(1px)}
 .steward-fd-cleanup-btn:focus-visible{outline:2px solid var(--steward-blue);outline-offset:2px}
 .steward-fd-cleanup-btn:disabled{opacity:.5;cursor:not-allowed}
-.steward-fd-cleanup-btn.is-safe{flex:0 0 76px;background:var(--steward-modal-bg)}
+.steward-fd-cleanup-btn.is-safe{flex:0 0 66px;background:var(--steward-modal-bg)}
 .steward-fd-cleanup-btn.is-ok{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .steward-fd-cleanup-btn.is-ok.is-danger{border-color:transparent;background:var(--steward-modal-danger-bg);color:var(--steward-modal-danger-text);font-weight:650;box-shadow:0 4px 10px rgba(220,38,38,.18)}
 .steward-fd-cleanup-btn.is-ok.is-danger:hover{background:var(--steward-modal-danger-hover);color:var(--steward-modal-danger-text)}
-@media (max-width:430px){.steward-fd-cleanup-backdrop{padding:10px}.steward-fd-cleanup-card{width:min(390px,100%);max-height:calc(100vh - 20px);max-height:calc(100dvh - 20px);max-height:100%;padding:15px 14px 13px;border-radius:14px}.steward-fd-cleanup-btn.is-safe{flex:0 0 64px}}
-@media (max-height:520px){.steward-fd-cleanup-card{padding-top:14px;padding-bottom:12px}.steward-fd-cleanup-list{max-height:min(88px,24vh);max-height:min(88px,24dvh)}}
+@media (max-width:430px){.steward-fd-cleanup-backdrop{padding:10px}.steward-fd-cleanup-card{width:min(390px,100%);max-height:calc(100vh - 20px);max-height:calc(100dvh - 20px);max-height:100%;padding:15px 14px 13px;border-radius:14px}.steward-fd-cleanup-card[data-view="cleanup"]{height:min(352px,calc(100vh - 20px));height:min(352px,calc(100dvh - 20px))}.steward-fd-cleanup-btn.is-safe{flex:0 0 64px}}
+@media (max-height:520px){.steward-fd-cleanup-card{padding-top:12px;padding-bottom:10px}.steward-fd-cleanup-card[data-view="cleanup"]{height:min(300px,calc(100vh - 20px));height:min(300px,calc(100dvh - 20px))}.steward-fd-cleanup-card[data-view="recycle"] .steward-fd-cleanup-list{max-height:min(88px,24vh);max-height:min(88px,24dvh)}}
 @media (prefers-reduced-motion:reduce){.steward-fd-cleanup-card,.steward-fd-cleanup-btn{animation:none!important;transition:none!important}}
 .steward-fd-cleanup-tabs{display:flex;gap:4px;margin:0 0 8px;flex:0 0 auto}
 .steward-fd-cleanup-tab{flex:1 1 0;height:26px;padding:0 8px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--steward-muted);font-family:inherit;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap}
@@ -1137,11 +1200,15 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
 .steward-fd-quarantine-info{display:flex;flex:1 1 auto;flex-direction:column;gap:2px;min-width:0}
 .steward-fd-quarantine-info b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-text);font-size:11px;font-weight:600}
 .steward-fd-quarantine-info small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--steward-muted);font-size:10px}
+.steward-fd-quarantine-actions{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto}
 .steward-fd-quarantine-restore{flex:0 0 auto;height:24px;padding:0 8px;border:1px solid var(--steward-control-border);border-radius:6px;background:var(--steward-control-bg);color:var(--steward-text-2);font-family:inherit;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap}
 .steward-fd-quarantine-restore:hover:not(:disabled){background:var(--steward-control-hover);color:var(--steward-text)}
 .steward-fd-quarantine-restore:disabled{opacity:.5;cursor:not-allowed}
 .steward-fd-quarantine-restore:focus-visible{outline:1.5px solid var(--steward-blue);outline-offset:2px}
-.steward-fd-cleanup-opt.is-static{color:var(--steward-muted);font-size:10.5px}
+.steward-fd-quarantine-delete{flex:0 0 auto;height:24px;padding:0 8px;border:1px solid var(--steward-red-border);border-radius:6px;background:transparent;color:var(--steward-red);font-family:inherit;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+.steward-fd-quarantine-delete:hover:not(:disabled){background:var(--steward-red-soft)}
+.steward-fd-quarantine-delete:disabled{opacity:.5;cursor:not-allowed}
+.steward-fd-quarantine-delete:focus-visible{outline:1.5px solid var(--steward-red);outline-offset:2px}
     `
 
     // 通过确认的紧凑清理弹窗：左对齐双按钮、图标在标题左侧，列表限高滚动，
@@ -1149,26 +1216,26 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
     function StewardCleanupDialog(props) {
       var model = props.model
       var themeClass = props.themeClass
-      var isClear = model.kind === 'clear'
       var isDanger = model.tone === 'danger'
       var candidateList = Array.isArray(model.candidates) ? model.candidates : []
-      var quarantineList = Array.isArray(props.quarantine) ? props.quarantine : []
-      var hasQuarantine = !isClear && quarantineList.length > 0
-      var initialTab = !isClear && candidateList.length === 0 && hasQuarantine ? 'quarantine' : 'files'
+      var taskCandidates = Array.isArray(model.taskCandidates) ? model.taskCandidates : []
+      var recycleList = Array.isArray(props.recycleBin) ? props.recycleBin : []
+      var hasRecycle = recycleList.length > 0
+      var initialTab = candidateList.length === 0 && taskCandidates.length === 0 && hasRecycle ? 'recycle' : 'cleanup'
       var initialSelected = {}
       candidateList.forEach(function (candidate) { initialSelected[candidate.id] = true })
       var selectedPair = React.useState(initialSelected)
       var selectedMap = selectedPair[0]
       var setSelectedMap = selectedPair[1]
-      var removePair = React.useState(false)
-      var removeRecords = removePair[0]
-      var setRemoveRecords = removePair[1]
       var anchorPair = React.useState(null)
       var anchorPos = anchorPair[0]
       var setAnchorPos = anchorPair[1]
       var tabPair = React.useState(initialTab)
-      var activeTab = hasQuarantine && tabPair[0] === 'quarantine' ? 'quarantine' : 'files'
+      var activeTab = hasRecycle && tabPair[0] === 'recycle' ? 'recycle' : 'cleanup'
       var setActiveTab = tabPair[1]
+      var removeRecordsPair = React.useState(false)
+      var removeRecords = removeRecordsPair[0]
+      var setRemoveRecords = removeRecordsPair[1]
       var cardRef = React.useRef(null)
       var safeRef = React.useRef(null)
       var previousFocusRef = React.useRef(null)
@@ -1251,94 +1318,171 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
       }
 
       var selectedIds = candidateList.filter(function (item) { return selectedMap[item.id] === true }).map(function (item) { return item.id })
-      var confirmDisabled = !isClear && selectedIds.length === 0
+      var allSelected = candidateList.length > 0 && selectedIds.length === candidateList.length
+      function toggleAll() {
+        if (candidateList.length === 0) return
+        setSelectedMap(function () {
+          var next = {}
+          if (!allSelected) candidateList.forEach(function (item) { next[item.id] = true })
+          return next
+        })
+      }
+      var selectedBytes = candidateList.reduce(function (sum, item) {
+        return sum + (selectedMap[item.id] === true ? (Number(item.size) || 0) : 0)
+      }, 0)
+      var taskIds = taskCandidates.map(function (item) { return item.id })
 
-      function confirm() {
-        if (activeTab === 'quarantine') {
-          if (quarantineList.length > 0 && typeof props.onQuarantinePurge === 'function') props.onQuarantinePurge()
-          return
+      function confirmRecycle() {
+        if (activeTab === 'recycle') {
+          if (recycleList.length > 0 && typeof props.onRecyclePurge === 'function') props.onRecyclePurge()
         }
-        if (confirmDisabled) return
-        if (isClear) { props.onConfirm(); return }
-        props.onConfirm({ ids: selectedIds.slice(), removeRecords: removeRecords === true })
+      }
+      function confirmTasks() {
+        if (taskIds.length === 0) return
+        props.onConfirm({ mode: 'tasks', ids: taskIds.slice() })
+      }
+      function confirmFiles() {
+        if (selectedIds.length === 0) return
+        props.onConfirm({ mode: 'files', ids: selectedIds.slice(), removeRecords: removeRecords === true })
       }
 
-      var rows = isClear ? null : (activeTab === 'quarantine'
-        ? h('div', { className: 'steward-fd-cleanup-list steward-fd-quarantine-list', role: 'list', 'aria-label': '隔离区文件' },
-          quarantineList.map(function (item) {
+      var recycleRows = activeTab === 'recycle'
+        ? h('div', { className: 'steward-fd-cleanup-list steward-fd-quarantine-list', role: 'list', 'aria-label': '回收站文件' },
+          recycleList.map(function (item) {
             var metaParts = [formatBytes(Number(item.size) || 0)]
-            if (item.modifiedAt) metaParts.push(String(item.modifiedAt).slice(0, 10))
-            metaParts.push(item.recoverable ? '可恢复原位置' : '缺少原始路径')
-            var restoreKey = 'quarantine-restore:' + item.id
+            if (item.deletedAt) metaParts.push(String(item.deletedAt).slice(0, 10))
+            metaParts.push('下载管家清理')
+            var restoreKey = 'recycle-restore:' + item.id
             var restoreBusy = !!(props.busy && props.busy[restoreKey])
-            return h('div', { key: 'quarantine-' + item.id, className: 'steward-fd-quarantine-row', role: 'listitem', title: item.originalPath || '' },
+            var purgeBusy = !!(props.busy && props.busy['recycle-purge'])
+            return h('div', { key: 'recycle-' + item.id, className: 'steward-fd-quarantine-row', role: 'listitem', title: item.originalPath || '' },
               h('span', { className: 'steward-fd-quarantine-info' },
                 h('b', null, item.fileName || item.id),
                 h('small', null, metaParts.join(' · '))
               ),
-              h('button', {
-                type: 'button', className: 'steward-fd-quarantine-restore', disabled: restoreBusy || typeof props.onQuarantineRestore !== 'function',
-                onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); if (typeof props.onQuarantineRestore === 'function') props.onQuarantineRestore(item.id) },
-              }, restoreBusy ? '恢复中…' : '恢复')
+              h('span', { className: 'steward-fd-quarantine-actions' },
+                h('button', {
+                  type: 'button', className: 'steward-fd-quarantine-restore', disabled: restoreBusy || purgeBusy || typeof props.onRecycleRestore !== 'function',
+                  onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); if (typeof props.onRecycleRestore === 'function') props.onRecycleRestore(item.id) },
+                }, restoreBusy ? '恢复中…' : '恢复'),
+                h('button', {
+                  type: 'button', className: 'steward-fd-quarantine-delete', disabled: restoreBusy || purgeBusy || typeof props.onRecycleDelete !== 'function',
+                  title: '彻底删除该回收站文件，无法恢复',
+                  onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); if (typeof props.onRecycleDelete === 'function') props.onRecycleDelete(item.id) },
+                }, purgeBusy ? '删除中…' : '彻底删除')
+              )
             )
           })
         )
-        : h('div', { className: 'steward-fd-cleanup-list', role: 'group', 'aria-label': '可清理文件' },
-          candidateList.map(function (candidate) {
-            var checked = selectedMap[candidate.id] === true
-            var meta = [candidate.usageState === 'transferred' ? '已转移' : '已使用']
-            if (candidate.usedBy === 'open') meta.push('打开过')
-            else if (candidate.usedBy === 'manual') meta.push('手动标记')
-            if (candidate.transferredTo) meta.push(candidate.transferredTo)
-            return h('button', {
-              key: 'cleanup-' + candidate.id, type: 'button', className: 'steward-fd-cleanup-row',
-              role: 'checkbox', 'aria-checked': checked ? 'true' : 'false',
-              onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); toggleCandidate(candidate.id) },
-            },
-              h('span', { className: 'steward-fd-check', 'data-checked': checked ? 'true' : 'false', 'aria-hidden': 'true' }),
-              h('span', { className: 'steward-fd-cleanup-file' },
-                h('b', null, candidate.fileName),
-                h('small', null, meta.join(' · '))
-              ),
-              h('span', { className: 'steward-fd-cleanup-size' }, formatBytes(candidate.size || 0))
-            )
-          })
-        )
-      )
+        : null
 
-      var options = isClear ? null : (activeTab === 'quarantine' ? null : h('div', { className: 'steward-fd-cleanup-options' },
-        h('div', { className: 'steward-fd-cleanup-opt is-static' },
-          h('span', { className: 'steward-fd-radio', 'data-checked': 'true', 'aria-hidden': 'true' }),
-          '移入回收站；回收站失败时移入隔离区（可恢复）'
-        ),
-        h('button', {
-          type: 'button', className: 'steward-fd-cleanup-opt', role: 'checkbox', 'aria-checked': removeRecords ? 'true' : 'false',
-          onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); setRemoveRecords(!removeRecords) },
-        },
-          h('span', { className: 'steward-fd-check', 'data-checked': removeRecords ? 'true' : 'false', 'aria-hidden': 'true' }),
-          '同时清除对应任务记录'
-        )
-      ))
+      var mainSections = activeTab === 'cleanup'
+        ? h('div', { className: 'steward-fd-cleanup-sections' },
+            h('section', { className: 'steward-fd-cleanup-section', 'data-section': 'tasks' },
+              h('div', { className: 'steward-fd-cleanup-task-row' },
+                h('button', {
+                  type: 'button', className: 'steward-fd-cleanup-task-btn',
+                  disabled: taskIds.length === 0, onClick: confirmTasks,
+                  title: taskIds.length > 0 ? '清理已完成且已不在磁盘或已清理的任务记录' : '没有可清理的任务记录',
+                }, '任务清理' + (taskIds.length > 0 ? '（' + taskIds.length + ' 条）' : '')),
+                h('span', { className: 'steward-fd-cleanup-task-hint', title: '只清理已完成且已不在磁盘或已清理（灰色显示）的任务；还在磁盘的走文件删除' }, '只清已完成且不在磁盘的任务')
+              )
+            ),
+            h('section', { className: 'steward-fd-cleanup-section', 'data-section': 'files' },
+              h('div', { className: 'steward-fd-cleanup-section-head' },
+                h('span', { className: 'steward-fd-cleanup-section-title' }, '文件删除')
+              ),
+              h('p', { className: 'steward-fd-cleanup-section-desc', title: '只删除仍留在下载目录的已使用 / 已转移文件，移入系统回收站；失败会保留原文件并报错。' }, '删除下载目录中的已使用 / 已转移文件，移入系统回收站'),
+              candidateList.length > 0
+                ? h('div', { className: 'steward-fd-cleanup-list', role: 'group', 'aria-label': '可清理文件' },
+                    candidateList.map(function (candidate) {
+                      var checked = selectedMap[candidate.id] === true
+                      var meta = [candidate.usageState === 'transferred' ? '已转移' : '已使用']
+                      if (candidate.usedBy === 'open') meta.push('打开过')
+                      else if (candidate.usedBy === 'manual') meta.push('手动标记')
+                      if (candidate.transferredTo) meta.push(candidate.transferredTo)
+                      return h('button', {
+                        key: 'cleanup-' + candidate.id, type: 'button', className: 'steward-fd-cleanup-row',
+                        role: 'checkbox', 'aria-checked': checked ? 'true' : 'false',
+                        onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); toggleCandidate(candidate.id) },
+                      },
+                        h('span', { className: 'steward-fd-check', 'data-checked': checked ? 'true' : 'false', 'aria-hidden': 'true' }),
+                        h('span', { className: 'steward-fd-cleanup-file' },
+                          h('b', { title: candidate.fileName }, candidate.fileName),
+                          h('small', { title: meta.join(' · ') }, meta.join(' · '))
+                        ),
+                        h('span', { className: 'steward-fd-cleanup-size' }, formatBytes(candidate.size || 0))
+                      )
+                    })
+                  )
+                : h('div', { className: 'steward-fd-cleanup-empty' }, '暂无可清理文件'),
+              candidateList.length > 0
+                ? h('div', { className: 'steward-fd-cleanup-files-foot' },
+                    h('div', { className: 'steward-fd-cleanup-foot-tools' },
+                      h('button', {
+                        type: 'button', className: 'steward-fd-cleanup-selectall',
+                        'data-all': allSelected ? 'true' : 'false',
+                        'aria-pressed': allSelected ? 'true' : 'false',
+                        'aria-label': allSelected ? '取消全选' : '全选',
+                        title: allSelected ? '取消全选' : '全选',
+                        onClick: toggleAll,
+                      },
+                        h('span', { className: 'steward-fd-check', 'data-checked': allSelected ? 'true' : 'false', 'aria-hidden': 'true' }),
+                        '全选'
+                      ),
+                      h('button', {
+                        type: 'button', role: 'checkbox', className: 'steward-fd-cleanup-removerecords',
+                        'data-checked': removeRecords ? 'true' : 'false',
+                        'aria-checked': removeRecords ? 'true' : 'false',
+                        title: '勾选后，该文件的任务记录也一并删除；不勾选则由上方任务清理按钮执行',
+                        onClick: function () { setRemoveRecords(function (value) { return !value }) },
+                      },
+                        h('span', { className: 'steward-fd-check', 'data-checked': removeRecords ? 'true' : 'false', 'aria-hidden': 'true' }),
+                        '清理记录'
+                      )
+                    ),
+                    h('span', {
+                      className: 'steward-fd-cleanup-selected',
+                      'data-selected-empty': selectedIds.length === 0 ? 'true' : 'false',
+                    }, '已选 ' + selectedIds.length + ' 项 · ' + formatBytes(selectedBytes))
+                  )
+                : null
+            )
+          )
+        : null
 
       var hasCandidates = candidateList.length > 0
-      var tabs = hasQuarantine ? h('div', { className: 'steward-fd-cleanup-tabs', role: 'tablist', 'aria-label': '清理与隔离区' },
-        h('button', { type: 'button', role: 'tab', className: 'steward-fd-cleanup-tab', 'data-active': activeTab === 'files' ? 'true' : 'false', 'aria-selected': activeTab === 'files' ? 'true' : 'false', onClick: function () { setActiveTab('files') } }, hasCandidates ? '可清理 (' + candidateList.length + ')' : '可清理 (0)'),
-        h('button', { type: 'button', role: 'tab', className: 'steward-fd-cleanup-tab', 'data-active': activeTab === 'quarantine' ? 'true' : 'false', 'aria-selected': activeTab === 'quarantine' ? 'true' : 'false', onClick: function () { setActiveTab('quarantine') } }, '隔离区 (' + quarantineList.length + ')')
+      var tabs = hasRecycle ? h('div', { className: 'steward-fd-cleanup-tabs', role: 'tablist', 'aria-label': '清理与回收站' },
+        h('button', { type: 'button', role: 'tab', className: 'steward-fd-cleanup-tab', 'data-active': activeTab === 'cleanup' ? 'true' : 'false', 'aria-selected': activeTab === 'cleanup' ? 'true' : 'false', onClick: function () { setActiveTab('cleanup') } }, '清理'),
+        h('button', { type: 'button', role: 'tab', className: 'steward-fd-cleanup-tab', 'data-active': activeTab === 'recycle' ? 'true' : 'false', 'aria-selected': activeTab === 'recycle' ? 'true' : 'false', onClick: function () { setActiveTab('recycle') } }, '回收站 (' + recycleList.length + ')')
       ) : null
 
-      var quarantineBytes = quarantineList.reduce(function (sum, item) { var value = Number(item.size); return sum + (isFinite(value) && value > 0 ? value : 0) }, 0)
-      var isQuarantineView = !isClear && activeTab === 'quarantine'
-      var titleText = isQuarantineView ? '隔离区文件' : (model.title || '')
-      var descText = isQuarantineView ? '隔离区文件可恢复到原下载位置；清空隔离区会永久删除且无法恢复。' : (model.description || '')
-      var statLabelText = isQuarantineView ? '隔离区可恢复文件' : (model.statLabel || '')
-      var statValueText = isQuarantineView ? quarantineList.length + ' 项 · ' + formatBytes(quarantineBytes) : (model.statValue || '')
-      var noteText = isQuarantineView
-        ? '只列出来自回收站回退的文件；恢复时若原位置已存在同名文件不会覆盖。'
-        : (model.note || '') + (removeRecords && hasCandidates ? ' 清除任务记录不会移走隔离区文件，可在「隔离区」恢复。' : '')
-      var confirmLabel = isQuarantineView
-        ? ('清空隔离区' + (quarantineList.length > 0 ? '（' + quarantineList.length + ' 项）' : ''))
-        : (isClear ? (model.actionLabel || '清任务记录') : (selectedIds.length > 0 ? '移入回收站并清理 ' + selectedIds.length + ' 项' : '请选择文件'))
-      var footerDisabled = isQuarantineView ? quarantineList.length === 0 : confirmDisabled
+      var recycleBytes = recycleList.reduce(function (sum, item) { var value = Number(item.size); return sum + (isFinite(value) && value > 0 ? value : 0) }, 0)
+      var isRecycleView = activeTab === 'recycle'
+      var titleText = isRecycleView ? '下载管家回收站' : (model.title || '清理')
+      var descText = isRecycleView ? '这里只显示经下载管家清理到系统回收站的文件，可恢复到原下载位置，也可彻底删除。' : ''
+      var statLabelText = '回收站可恢复文件'
+      var statValueText = recycleList.length + ' 项 · ' + formatBytes(recycleBytes)
+      var noteText = '只展示下载管家清理的文件，系统回收站中的其他文件不会出现在这里，也不会被一键清理。恢复时若原位置已有同名文件不会覆盖。'
+      var recycleConfirmLabel = '一键清理' + (recycleList.length > 0 ? '（' + recycleList.length + ' 项）' : '')
+
+      var footerButtons
+      if (isRecycleView) {
+        footerButtons = [
+          h('button', { key: 'safe', ref: safeRef, type: 'button', className: 'steward-fd-cleanup-btn is-safe', onClick: props.onCancel }, '关闭'),
+          h('button', { key: 'purge', type: 'button', className: 'steward-fd-cleanup-btn is-ok is-danger', disabled: recycleList.length === 0, onClick: confirmRecycle }, recycleConfirmLabel)
+        ]
+      } else {
+        footerButtons = [
+          h('button', { key: 'safe', ref: safeRef, type: 'button', className: 'steward-fd-cleanup-btn is-safe', onClick: props.onCancel }, '取消')
+        ]
+        if (hasCandidates) {
+          footerButtons.push(h('button', {
+            key: 'files', type: 'button', className: 'steward-fd-cleanup-btn is-ok is-danger',
+            disabled: selectedIds.length === 0, onClick: confirmFiles,
+          }, selectedIds.length > 0 ? '删除（' + selectedIds.length + ' 项）' : '请选择文件'))
+        }
+      }
 
       return h(React.Fragment, null,
         h('style', { key: 'steward-cleanup-style' }, confirmCss),
@@ -1353,26 +1497,23 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
             position: 'fixed', right: anchorPos.right + 'px', bottom: anchorPos.bottom + 'px',
             maxHeight: anchorPos.maxHeight + 'px', maxWidth: 'calc(100vw - 20px)', margin: '0',
           } : undefined,
-          'aria-labelledby': 'steward-fd-cleanup-title', 'aria-describedby': 'steward-fd-cleanup-desc',
-          'data-kind': model.kind || '', 'data-tone': isDanger ? 'danger' : 'neutral', tabIndex: -1, onKeyDown: onKeyDown,
+          'aria-labelledby': 'steward-fd-cleanup-title', 'aria-describedby': descText ? 'steward-fd-cleanup-desc' : undefined,
+          'data-kind': model.kind || '', 'data-view': activeTab, 'data-tone': isDanger ? 'danger' : 'neutral', tabIndex: -1, onKeyDown: onKeyDown,
         },
           h('div', { className: 'steward-fd-cleanup-head' },
             h('span', { className: 'steward-fd-cleanup-glyph', 'data-tone': isDanger ? 'danger' : 'neutral', 'aria-hidden': 'true' }, isDanger ? h(TrashIcon, { size: 16 }) : h(ListMinusIcon, { size: 16 })),
             h('h2', { id: 'steward-fd-cleanup-title', className: 'steward-fd-cleanup-title' }, titleText)
           ),
-          h('p', { id: 'steward-fd-cleanup-desc', className: 'steward-fd-cleanup-desc' }, descText),
-          h('div', { className: 'steward-fd-cleanup-stat', 'data-tone': isDanger ? 'danger' : 'neutral' },
+          descText ? h('p', { id: 'steward-fd-cleanup-desc', className: 'steward-fd-cleanup-desc' }, descText) : null,
+          isRecycleView ? h('div', { className: 'steward-fd-cleanup-stat', 'data-tone': isDanger ? 'danger' : 'neutral' },
             h('span', null, statLabelText),
             h('b', null, statValueText)
-          ),
+          ) : null,
           tabs,
-          rows,
-          options,
-          h('div', { className: 'steward-fd-cleanup-note' }, noteText),
-          h('div', { className: 'steward-fd-cleanup-actions' },
-            h('button', { ref: safeRef, type: 'button', className: 'steward-fd-cleanup-btn is-safe', onClick: props.onCancel }, isQuarantineView ? '关闭' : (model.safeLabel || '取消')),
-            h('button', { type: 'button', className: 'steward-fd-cleanup-btn is-ok' + (isDanger ? ' is-danger' : ''), disabled: footerDisabled, onClick: confirm }, confirmLabel)
-          )
+          mainSections,
+          recycleRows,
+          isRecycleView ? h('div', { className: 'steward-fd-cleanup-note' }, noteText) : null,
+          h('div', { className: 'steward-fd-cleanup-actions' }, footerButtons)
         )
         )
       )
@@ -1511,6 +1652,8 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
       var moreBtnRef = React.useRef(null)
       var panelRef = React.useRef(null)
       var statusKey = task.status || 'queued'
+      var taskOrder = Number.isInteger(props.taskOrder) && props.taskOrder >= 0 ? props.taskOrder : 0
+      var taskTone = String(taskOrder % 5)
       function toggleMore() { setMore(function (open) { return !open }) }
       React.useEffect(function () {
         if (!moreOpen) return
@@ -1527,9 +1670,13 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
       }, [moreOpen])
       var progressText = (Math.round(pct * 10) / 10) + '%'
       var statusLabel = STATUS_LABEL[task.status] || task.status
-      var isCleaned = !!(task.cleanedAt || task.cleanedBy === 'cleanup-used')
-      var showUsageBadge = isCleaned || task.usageState === 'used' || task.usageState === 'transferred'
       var completed = task.status === 'completed'
+      var cleanedFlag = !!(task.cleanedAt || task.cleanedBy === 'cleanup-used')
+      // Old server or stale task payload: a cleaned task whose file is back at
+      // the original download path (restored from the Recycle Bin) is used again.
+      var isRestoredUsed = cleanedFlag && completed && task.fileExists === true
+      var isCleaned = cleanedFlag && !isRestoredUsed
+      var showUsageBadge = isCleaned || isRestoredUsed || task.usageState === 'used' || task.usageState === 'transferred'
       var finishedFileMissing = completed && task.fileExists === false
       var finishedFileAvailable = completed && !finishedFileMissing
       // The folder is for finding/cleaning real artifacts. Completed output
@@ -1656,12 +1803,9 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
         if (task.folder) panelItems.push(uiButton('p-folder', '文件夹', function () {
           if (canOpenFolder) props.onOpen(task, finishedFileAvailable && task.filePath ? 'reveal' : 'folder')
         }, { disabled: !canOpenFolder, title: folderHint }))
-        if (task.quarantineEntry) panelItems.push(uiButton('p-restore-quarantine', '恢复文件', function () {
-          props.onAction('quarantine-restore', task.quarantineEntry)
-        }, { listAction: true, busyKey: 'quarantine-restore:' + task.quarantineEntry, title: '从隔离区恢复到原下载位置（不覆盖同名文件）' }))
         if (completed && task.fileExists !== false && task.filePath) {
           if (task.usageState === 'used' || task.usageState === 'transferred') {
-            panelItems.push(uiButton('p-unmark-used', '取消标记', function () { props.onAction('unmark-used', task.id) }, { listAction: true, busyKey: 'unmark-used:' + task.id, title: '取消使用标记后，这个文件不会被「清理已使用文件」自动勾选' }))
+            panelItems.push(uiButton('p-unmark-used', '取消标记', function () { props.onAction('unmark-used', task.id) }, { listAction: true, busyKey: 'unmark-used:' + task.id, title: '取消使用标记后，这个文件不会被「文件删除」自动勾选' }))
           } else {
             panelItems.push(uiButton('p-mark-used', '标记已使用', function () { props.onAction('mark-used', task.id) }, { listAction: true, busyKey: 'mark-used:' + task.id, title: '标记为已使用：之后可从任务栏顶部一键清理仍留在下载目录的原文件' }))
           }
@@ -1673,10 +1817,14 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
       }
 
       var metaText = parts.join(' · ')
-      return h('div', { className: 'steward-fd-row-wrap', role: 'rowgroup' },
+      var displayName = task.fileName || task.id
+      var extIndex = displayName.lastIndexOf('.')
+      var splitExt = extIndex > 0 && displayName.length - extIndex <= 12 ? displayName.slice(extIndex) : ''
+      var stemName = splitExt ? displayName.slice(0, extIndex) : displayName
+      return h('div', { className: 'steward-fd-row-wrap', role: 'rowgroup', 'data-tone': taskTone, 'data-status': statusKey, 'data-expanded': moreOpen ? 'true' : 'false' },
         h('div', { className: 'steward-fd-row', role: 'row', title: rowTitle, 'data-storage': storageState, 'aria-expanded': moreOpen ? 'true' : 'false', onClick: toggleMore },
           h('span', { className: 'steward-fd-status', 'data-status': statusKey, role: 'cell', title: statusLabel, 'aria-label': statusLabel },
-            h('span', { className: 'steward-fd-status-icon', 'aria-hidden': 'true' }, STATUS_ICON[statusKey] || '•'),
+            h('span', { className: 'steward-fd-status-icon', 'aria-hidden': 'true' }, h(TaskStatusIcon, { status: statusKey })),
             h('span', { className: 'steward-fd-status-label' }, statusLabel)
           ),
           h('div', { className: 'steward-fd-file', role: 'cell' },
@@ -1684,13 +1832,18 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
             showUsageBadge
               ? h('span', {
                   className: 'steward-fd-used-badge',
-                  'data-usage': isCleaned ? 'cleaned' : task.usageState,
+                  'data-usage': isCleaned ? 'cleaned' : (isRestoredUsed ? 'used' : task.usageState),
                   title: isCleaned
-                    ? (task.quarantineEntry ? '已清理：文件在隔离区，可恢复到原下载位置' : '已清理：文件已移出下载目录')
-                    : (task.usageState === 'transferred' ? '已转移：会出现在「清理已使用文件」候选中' : '已使用：会出现在「清理已使用文件」候选中'),
-                }, isCleaned ? '已清理' : (task.usageState === 'transferred' ? '已转移' : '已使用'))
+                    ? '已清理：已移入系统回收站，可在回收站页签恢复或彻底删除'
+                    : (isRestoredUsed
+                      ? '已使用：已从回收站恢复到原下载位置，会出现在「文件删除」候选中'
+                      : (task.usageState === 'transferred' ? '已转移：会出现在「文件删除」候选中' : '已使用：会出现在「文件删除」候选中')),
+                }, isCleaned ? '已清理' : (isRestoredUsed ? '已使用' : (task.usageState === 'transferred' ? '已转移' : '已使用')))
               : null,
-            h('span', { className: 'steward-fd-file-name' + ((task.usageState === 'used' || task.usageState === 'transferred') ? ' has-usage' : '') }, task.fileName || task.id)
+            h('span', { className: 'steward-fd-file-name' + (showUsageBadge ? ' has-usage' : '') },
+              h('span', { className: 'steward-fd-file-stem' }, stemName),
+              splitExt ? h('span', { className: 'steward-fd-file-ext' }, splitExt) : null
+            )
           ),
           h('span', { className: 'steward-fd-pct', role: 'cell' }, progressText),
           h('span', { className: 'steward-fd-size', role: 'cell', title: metaText },
@@ -1711,7 +1864,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
     }
 
     // 只有存在进行中、已暂停、排队或失败的任务时才显示顶部进度轨；已完成记录和空列表不占位。
-    function buildHeadlineRail(headline, metaText, headlineSummary) {
+    function buildHeadlineRail(headline, metaText, headlineSummary, taskOrderById) {
       if (!headline || headline.length === 0) return null
       return h('span', { className: 'steward-fd-rail-wrap', role: 'group', 'aria-label': '顶部任务进度：' + headlineSummary, title: metaText },
         h('span', { className: 'steward-fd-rail' },
@@ -1720,7 +1873,9 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
             var taskProgress = taskPct(task)
             var taskLabel = STATUS_LABEL[taskStatus] || taskStatus
             var taskText = (task.fileName || task.id || '任务') + ' · ' + taskLabel + ' ' + Math.round(taskProgress) + '%'
-            return h('span', { key: 'seg-' + task.id, className: 'steward-fd-seg', 'data-status': taskStatus, role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(taskProgress)), 'aria-label': taskText, title: taskText },
+            var order = taskOrderById && typeof taskOrderById.get === 'function' ? taskOrderById.get(task.id) : 0
+            var tone = String(Number.isInteger(order) && order >= 0 ? order % 5 : 0)
+            return h('span', { key: 'seg-' + task.id, className: 'steward-fd-seg', 'data-tone': tone, 'data-status': taskStatus, role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(taskProgress)), 'aria-label': taskText, title: taskText },
               h('i', { style: { width: taskProgress + '%' } })
             )
           })
@@ -1779,7 +1934,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
       var currentDraft = typeof props.currentDraft === 'string' ? props.currentDraft : ''
       var feed = useTaskFeed()
       var tasks = feed.state.tasks
-      var quarantineEntries = Array.isArray(feed.state.quarantine) ? feed.state.quarantine : []
+      var recycleEntries = Array.isArray(feed.state.recycleBin) ? feed.state.recycleBin : []
       var notice = feed.notice
       // Every fresh mount starts minimized. Expansion is session-local UI
       // state and must not be restored from localStorage on page startup.
@@ -1896,7 +2051,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
       }
 
       function isListMutation(action) {
-        return action === 'clear' || action === 'cleanup-used' || action === 'quarantine-purge'
+        return action === 'clear' || action === 'cleanup-used' || action === 'recycle-purge'
       }
 
       function executeAction(action, id, extra) {
@@ -1907,7 +2062,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
         // while one of these list-wide actions is running.
         if (pending[key] === true) return
         if (isListMutation(action) && Object.keys(pending).length > 0) return
-        if (!isListMutation(action) && (pending.clear === true || pending['cleanup-used'] === true || pending['quarantine-purge'] === true)) return
+        if (!isListMutation(action) && (pending.clear === true || pending['cleanup-used'] === true || pending['recycle-purge'] === true)) return
         var next = Object.assign({}, pending)
         next[key] = true
         busyRef.current = next
@@ -1915,6 +2070,12 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
         Promise.resolve()
           .then(function () { return feed.act(action, id, extra) })
           .then(function (body) {
+            if (action === 'clear' && body) {
+              var clearedCount = Number(body.removed !== undefined ? body.removed : body.count)
+              if (!isFinite(clearedCount) || clearedCount < 0) clearedCount = Array.isArray(extra && extra.ids) ? extra.ids.length : 0
+              feed.flash(clearedCount > 0 ? '已清理 ' + clearedCount + ' 条已完成任务记录' : '没有可清理的任务记录', clearedCount > 0 ? 'success' : 'error')
+              return
+            }
             if (action === 'cleanup-used' && body && body.cleanup) {
               var cleanup = body.cleanup
               var results = Array.isArray(cleanup.results) ? cleanup.results : []
@@ -1935,11 +2096,24 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
                 feed.flash('没有可清理项：文件可能已移动、被替换或已清理', 'error')
                 return
               }
-              var quarantined = results.filter(function (item) { return item && item.ok === true && item.via === 'quarantine' }).length
-              var summary = '已清理 ' + moved + ' 项，释放 ' + formatBytes(Number(cleanup.bytes || 0))
-              if (quarantined > 0) summary += '；其中 ' + quarantined + ' 项在隔离区可恢复'
+              var summary = '已清理 ' + moved + ' 项（已移入系统回收站），释放 ' + formatBytes(Number(cleanup.bytes || 0))
               if (cleanup.truncated) summary += '；本次仅处理前 ' + Number(cleanup.limit || 0) + ' 项，剩余 ' + Math.max(0, Number(cleanup.total || 0) - moved - failed.length) + ' 项请再次清理'
               feed.flash(summary, 'success')
+              return
+            }
+            if (action === 'recycle-restore' && body) {
+              feed.flash('已恢复文件到原下载位置', 'success')
+              return
+            }
+            if (action === 'recycle-purge' && body && body.purge) {
+              var purged = Number(body.purge.purged || 0)
+              var purgeEntry = extra && typeof extra.entry === 'string' && extra.entry !== ''
+              var purgeFailed = Array.isArray(body.purge.failed) && body.purge.failed.length > 0
+              feed.flash(purgeFailed
+                ? ('有 ' + body.purge.failed.length + ' 项未能删除：' + (body.purge.failed[0].error || '未知错误'))
+                : (purged > 0
+                  ? (purgeEntry ? '已彻底删除回收站文件' : '已一键清理回收站，永久删除 ' + purged + ' 项')
+                  : (purgeEntry ? '该回收站文件已不存在' : '管家回收站已经是空的')), purgeFailed ? 'error' : 'success')
               return
             }
             if (action === 'quarantine-restore' && body) {
@@ -1947,8 +2121,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
               return
             }
             if (action === 'quarantine-purge' && body && body.purge) {
-              var purged = Number(body.purge.purged || 0)
-              feed.flash(purged > 0 ? '已清空隔离区，永久删除 ' + purged + ' 项' : '隔离区已经是空的', 'success')
+              feed.flash('已清理旧版记录', 'success')
             }
           })
           .catch(function () { /* notice is already surfaced by the hook */ })
@@ -1969,17 +2142,10 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
           setConfirmDialog({ kind: 'cancel', id: id, model: cancelModel, returnFocus: returnFocus || null })
           return
         }
-        if (action === 'clear') {
+        if (action === 'cleanup-used' || action === 'clear') {
           if (Object.keys(pending).length > 0) return
-          var clearModel = clearConfirmModel(finished.length)
-          if (!clearModel) return
-          var trigger = typeof document !== 'undefined' ? document.activeElement : null
-          setConfirmDialog({ kind: 'clear', id: '', model: clearModel, returnFocus: returnFocus || trigger || null })
-          return
-        }
-        if (action === 'cleanup-used') {
-          if (Object.keys(pending).length > 0) return
-          var cleanupModel = cleanupConfirmModel(cleanupTasksOf(tasks), { quarantineCount: quarantineEntries.length })
+          var modelOptions = { taskCandidates: taskCleanupTasksOf(tasks), recycleCount: recycleEntries.length }
+          var cleanupModel = cleanupConfirmModel(cleanupTasksOf(tasks), modelOptions)
           if (!cleanupModel) return
           var cleanupTrigger = typeof document !== 'undefined' ? document.activeElement : null
           setConfirmDialog({ kind: 'cleanup-used', id: '', model: cleanupModel, returnFocus: returnFocus || cleanupTrigger || null })
@@ -1998,23 +2164,50 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
         setConfirmDialog(null)
         if (approved.kind === 'cleanup-used') {
           var payload = result && typeof result === 'object' ? result : {}
-          executeAction('cleanup-used', '', { confirm: true, ids: Array.isArray(payload.ids) ? payload.ids : [], removeRecords: payload.removeRecords === true })
+          var ids = Array.isArray(payload.ids) ? payload.ids : []
+          if (payload.mode === 'tasks') {
+            executeAction('clear', '', { confirm: true, ids: ids })
+            return
+          }
+          executeAction('cleanup-used', '', { confirm: true, ids: ids, removeRecords: payload.removeRecords === true })
+          return
+        }
+        if (approved.kind === 'recycle-clear') {
+          executeAction('recycle-purge', '', { confirm: true })
+          return
+        }
+        if (approved.kind === 'recycle-delete') {
+          executeAction('recycle-purge', '', { confirm: true, entry: approved.id })
           return
         }
         if (approved.kind === 'quarantine-clear') {
           executeAction('quarantine-purge', '', { confirm: true })
           return
         }
+        if (approved.kind === 'quarantine-delete') {
+          executeAction('quarantine-purge', '', { confirm: true, entry: approved.id })
+          return
+        }
         executeAction(approved.kind, approved.id)
       }
 
-      function requestPurgeQuarantine() {
-        if (quarantineEntries.length === 0) return
-        var bytes = quarantineEntries.reduce(function (sum, item) { var value = Number(item.size); return sum + (isFinite(value) && value > 0 ? value : 0) }, 0)
-        var purgeModel = quarantineClearConfirmModel(quarantineEntries.length, bytes)
+      function requestPurgeRecycle() {
+        if (recycleEntries.length === 0) return
+        var bytes = recycleEntries.reduce(function (sum, item) { var value = Number(item.size); return sum + (isFinite(value) && value > 0 ? value : 0) }, 0)
+        var purgeModel = recycleClearConfirmModel(recycleEntries.length, bytes)
         if (!purgeModel) return
         var trigger = typeof document !== 'undefined' ? document.activeElement : null
-        setConfirmDialog({ kind: 'quarantine-clear', id: '', model: purgeModel, returnFocus: trigger || pillRef.current || null })
+        setConfirmDialog({ kind: 'recycle-clear', id: '', model: purgeModel, returnFocus: trigger || pillRef.current || null })
+      }
+
+      function requestDeleteRecycleEntry(entryId) {
+        if (typeof entryId !== 'string' || entryId === '') return
+        var entry = recycleEntries.find(function (item) { return item && item.id === entryId })
+        if (!entry) return
+        var deleteModel = recycleDeleteConfirmModel(entry)
+        if (!deleteModel) return
+        var trigger = typeof document !== 'undefined' ? document.activeElement : null
+        setConfirmDialog({ kind: 'recycle-delete', id: entryId, model: deleteModel, returnFocus: trigger || pillRef.current || null })
       }
 
       function openTask(task, what) {
@@ -2137,7 +2330,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
             )
           )
         }
-        if (feed.state.loaded !== true || notice === '' || quarantineEntries.length > 0) return null
+        if (feed.state.loaded !== true || notice === '' || recycleEntries.length > 0) return null
         var noticeSuccess = feed.noticeTone === 'success'
         return h('div', {
           className: 'steward-fd-pill ' + themeClass,
@@ -2158,24 +2351,24 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
         )
       }
 
-      if (tasks.length === 0 && quarantineEntries.length > 0) {
-        var quarantineTotalBytes = quarantineEntries.reduce(function (sum, item) { var value = Number(item.size); return sum + (isFinite(value) && value > 0 ? value : 0) }, 0)
-        var quarantinePillTitle = '隔离区有 ' + quarantineEntries.length + ' 项文件（' + formatBytes(quarantineTotalBytes) + '），点击打开恢复或清空'
+      if (tasks.length === 0 && recycleEntries.length > 0) {
+        var recycleTotalBytes = recycleEntries.reduce(function (sum, item) { var value = Number(item.size); return sum + (isFinite(value) && value > 0 ? value : 0) }, 0)
+        var recyclePillTitle = '回收站有 ' + recycleEntries.length + ' 项下载管家清理的文件（' + formatBytes(recycleTotalBytes) + '），点击打开恢复或一键清理'
         return h(React.Fragment, null,
           h('div', {
             ref: pillRef, className: 'steward-fd-pill ' + themeClass,
             'data-expanded': 'false', 'data-notice': notice !== '' ? 'true' : 'false', 'data-problem': 'false',
             style: composerCardWidth > 0 ? { width: Math.round(composerCardWidth * 0.95) + 'px' } : undefined,
-            role: 'status', 'aria-live': 'polite', title: quarantinePillTitle, onMouseDown: noFocus,
+            role: 'status', 'aria-live': 'polite', title: recyclePillTitle, onMouseDown: noFocus,
           },
             h('style', null, css),
             h('div', { className: 'steward-fd-head steward-fd-quarantine-head', onClick: function (event) { if (event && event.stopPropagation) event.stopPropagation(); run('cleanup-used', '') }, onMouseDown: noFocus },
-              h('span', { className: 'steward-fd-quarantine-count', title: '隔离区有 ' + quarantineEntries.length + ' 项可恢复文件', 'aria-label': '隔离区有 ' + quarantineEntries.length + ' 项可恢复文件' },
-                h('i', { className: 'steward-fd-led', 'aria-hidden': 'true' }), '隔离区 ' + quarantineEntries.length),
+              h('span', { className: 'steward-fd-quarantine-count', title: '回收站有 ' + recycleEntries.length + ' 项下载管家清理的文件', 'aria-label': '回收站有 ' + recycleEntries.length + ' 项下载管家清理的文件' },
+                h('i', { className: 'steward-fd-led', 'aria-hidden': 'true' }), '回收站 ' + recycleEntries.length),
               h('span', { className: 'steward-fd-head-actions' },
                 h('button', {
                   key: 'cleanup-used', type: 'button', className: 'steward-fd-cleanup-used',
-                  title: quarantinePillTitle, 'aria-label': quarantinePillTitle,
+                  title: recyclePillTitle, 'aria-label': recyclePillTitle,
                   onClick: function (event) { if (event.stopPropagation) event.stopPropagation(); if (event.preventDefault) event.preventDefault(); run('cleanup-used', '') },
                 }, h(TrashIcon))
               )
@@ -2187,7 +2380,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
                 ? h(StewardCleanupDialog, {
                     key: 'cleanup-dialog-' + confirmDialog.kind, anchorRef: pillRef,
                     model: confirmDialog.model, themeClass: themeClass, returnFocus: confirmDialog.returnFocus || null, onCancel: dismissConfirm, onConfirm: confirmProceed,
-                    busy: busy, quarantine: quarantineEntries, onQuarantineRestore: function (entryId) { executeAction('quarantine-restore', entryId) }, onQuarantinePurge: requestPurgeQuarantine,
+                    busy: busy, recycleBin: recycleEntries, onRecycleRestore: function (entryId) { executeAction('recycle-restore', entryId) }, onRecycleDelete: requestDeleteRecycleEntry, onRecyclePurge: requestPurgeRecycle,
                   })
                 : h(StewardConfirm, {
                     model: confirmDialog.model, themeClass: themeClass, returnFocus: confirmDialog.returnFocus || null, onCancel: dismissConfirm, onConfirm: confirmProceed,
@@ -2200,19 +2393,26 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
       var running = active.filter(function (task) { return RUNNING_STATUS[task.status] === true })
       var finished = tasks.filter(function (task) { return TERMINAL_STATUS[task.status] === true })
       var cleanupCandidates = cleanupTasksOf(tasks)
+      var taskCleanupCandidates = taskCleanupTasksOf(tasks)
       var cleanupBytes = cleanupCandidates.reduce(function (sum, task) {
         var value = Number(task.cleanupSize)
         if (!isFinite(value) || value < 0) value = Number(task.size) || Number(task.received) || 0
         return sum + value
       }, 0)
-      var cleanupTitle = cleanupCandidates.length > 0
-        ? '清理已使用文件（' + cleanupCandidates.length + ' 项 · ' + formatBytes(cleanupBytes) + '）'
-        : (quarantineEntries.length > 0
-          ? '隔离区有 ' + quarantineEntries.length + ' 项可恢复文件 · 点击查看恢复或清空'
-          : '清理已使用文件（暂无可清理文件：先打开文件或在任务行标记已使用）')
-      var cleanupButtonEmpty = cleanupCandidates.length === 0 && quarantineEntries.length === 0
+      var cleanupParts = []
+      if (taskCleanupCandidates.length > 0) cleanupParts.push('任务清理 ' + taskCleanupCandidates.length + ' 条')
+      if (cleanupCandidates.length > 0) cleanupParts.push('文件删除 ' + cleanupCandidates.length + ' 项 · ' + formatBytes(cleanupBytes))
+      var cleanupActionable = cleanupParts.length > 0
+      var cleanupTitle = cleanupActionable
+        ? '清理（' + cleanupParts.join(' · ') + '）'
+        : (recycleEntries.length > 0
+          ? '回收站有 ' + recycleEntries.length + ' 项下载管家清理的文件 · 点击查看恢复或一键清理'
+          : '清理（暂无可清理任务或文件）')
+      var cleanupButtonEmpty = !cleanupActionable && recycleEntries.length === 0
       var filteredTasks = filterTasks(tasks, searchText, statusFilter)
       var displayedTasks = sortTasksForDisplay(filteredTasks)
+      var taskOrderById = new Map()
+      tasks.forEach(function (task, index) { if (task && task.id) taskOrderById.set(task.id, index) })
       var headline = headlineTasks(tasks)
       var completed = tasks.filter(function (task) { return task.status === 'completed' }).length
       var failed = tasks.filter(function (task) { return task.status === 'failed' }).length
@@ -2273,7 +2473,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
           },
           h('span', { className: 'steward-fd-orb', 'data-state': orbPct === null ? 'idle' : 'active', 'aria-hidden': 'true' }, h(ProgressOrb, { pct: orbPct })),
           orbPct === null ? null : h('span', { className: 'steward-fd-orb-pct', 'aria-hidden': 'true' }, Math.round(orbPct) + '%'),
-          buildHeadlineRail(headline, metaText, headlineSummary),
+          buildHeadlineRail(headline, metaText, headlineSummary, taskOrderById),
           h('span', { className: 'steward-fd-stats' },
             h('span', { className: 'steward-fd-stat is-active', title: activeCount + ' 个进行中', 'aria-label': activeCount + ' 个进行中' }, h('i', { className: 'steward-fd-led', 'aria-hidden': 'true' }), activeCount),
             h('span', { className: 'steward-fd-stat is-done', title: completed + ' 个已完成', 'aria-label': completed + ' 个已完成' }, h('i', { className: 'steward-fd-led', 'aria-hidden': 'true' }), completed),
@@ -2283,18 +2483,9 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
           h('span', { className: 'steward-fd-head-actions' },
             finished.length > 0
               ? h('button', {
-                  key: 'clear', type: 'button', className: 'steward-fd-clear',
-                  disabled: pendingCount > 0,
-                  title: '清任务记录（不删除文件）',
-                  'aria-label': '清任务记录（不删除文件）',
-                  onClick: function (event) { if (event.stopPropagation) event.stopPropagation(); event.preventDefault(); run('clear', '') },
-                }, h(ListMinusIcon))
-              : null,
-            finished.length > 0
-              ? h('button', {
                   key: 'cleanup-used', type: 'button',
                   className: 'steward-fd-cleanup-used' + (cleanupButtonEmpty ? ' is-empty' : ''),
-                  'data-cleanup-empty': cleanupCandidates.length === 0 ? 'true' : 'false',
+                  'data-cleanup-empty': cleanupButtonEmpty ? 'true' : 'false',
                   disabled: pendingCount > 0,
                   'aria-disabled': cleanupButtonEmpty ? 'true' : undefined,
                   title: cleanupTitle,
@@ -2302,15 +2493,15 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
                   onClick: function (event) {
                     if (event.stopPropagation) event.stopPropagation()
                     if (event.preventDefault) event.preventDefault()
-                    if (cleanupButtonEmpty) { feed.flash('暂无可清理的已使用文件：先在任务行打开或标记已使用'); return }
+                    if (cleanupButtonEmpty) { feed.flash('暂无可清理任务或文件'); return }
                     run('cleanup-used', '')
                   },
                 }, h(TrashIcon))
-              : (quarantineEntries.length > 0
+              : (recycleEntries.length > 0
                 ? h('button', {
-                    key: 'quarantine-cleanup-used', type: 'button',
+                    key: 'recycle-cleanup-used', type: 'button',
                     className: 'steward-fd-cleanup-used',
-                    'data-cleanup-empty': cleanupCandidates.length === 0 ? 'true' : 'false',
+                    'data-cleanup-empty': 'false',
                     disabled: pendingCount > 0,
                     title: cleanupTitle,
                     'aria-label': cleanupTitle,
@@ -2345,19 +2536,22 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
                 )
               ),
               h('div', { className: 'steward-fd-table', role: 'table', 'aria-label': '下载任务' },
+                h('div', { className: 'steward-fd-cols', role: 'row' },
+                  h('span', { role: 'columnheader' }, '状态'),
+                  h('span', { role: 'columnheader' }, '文件'),
+                  h('span', { role: 'columnheader', className: 'steward-fd-col-pct' }, '进度'),
+                  h('span', { role: 'columnheader' }, '大小'),
+                  h('span', { role: 'columnheader' }, '速度'),
+                  h('span', { role: 'columnheader' }, '剩余时间'),
+                  h('span', { role: 'columnheader', className: 'steward-fd-col-ops' }, '操作')
+                ),
                 h('div', { className: 'steward-fd-scroll', ref: scrollRef },
-                  h('div', { className: 'steward-fd-cols', role: 'row' },
-                    h('span', { role: 'columnheader' }, '状态'),
-                    h('span', { role: 'columnheader' }, '文件'),
-                    h('span', { role: 'columnheader', className: 'steward-fd-col-pct' }, '进度'),
-                    h('span', { role: 'columnheader' }, '大小'),
-                    h('span', { role: 'columnheader' }, '速度'),
-                    h('span', { role: 'columnheader' }, '剩余时间'),
-                    h('span', { role: 'columnheader', className: 'steward-fd-col-ops' }, '操作')
-                  ),
                   displayedTasks.length === 0
                     ? h('div', { className: 'steward-fd-empty', role: 'status' }, tasks.length === 0 ? '暂无下载任务' : '没有匹配的任务，试试调整搜索或筛选。')
-                    : displayedTasks.map(function (task) { return h(TaskRow, { key: task.id, task: task, busy: busy, onAction: run, onOpen: openTask, onCopy: copyText, onAskAi: askAiForSource }) })
+                    : displayedTasks.map(function (task) {
+                        var order = taskOrderById.get(task.id)
+                        return h(TaskRow, { key: task.id, task: task, taskOrder: Number.isInteger(order) ? order : 0, busy: busy, onAction: run, onOpen: openTask, onCopy: copyText, onAskAi: askAiForSource })
+                      })
                 )
               ),
               h('div', { className: 'steward-fd-foot' },
@@ -2370,7 +2564,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
                   h('span', { className: 'steward-fd-foot-affix steward-fd-foot-suffix' }, '托管')
                 ),
                 h('span', { className: 'steward-fd-foot-right' },
-                  h('span', { className: 'steward-fd-foot-note' }, '清任务记录不删文件；清理后移入回收站，失败回退隔离区可恢复'),
+                  h('span', { className: 'steward-fd-foot-note' }, '任务清理只移除记录；文件删除默认只移入系统回收站，勾选清理记录会同时删除任务记录'),
                   feed.state.version ? h('span', { className: 'steward-fd-version', title: 'dsh-dl-steward 插件版本' }, 'v' + feed.state.version) : null
                 )
               )
@@ -2383,7 +2577,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
                   key: 'cleanup-dialog-' + confirmDialog.kind,
                   anchorRef: pillRef,
                   model: confirmDialog.model, themeClass: themeClass, returnFocus: confirmDialog.returnFocus || null, onCancel: dismissConfirm, onConfirm: confirmProceed,
-                  busy: busy, quarantine: quarantineEntries, onQuarantineRestore: function (entryId) { executeAction('quarantine-restore', entryId) }, onQuarantinePurge: requestPurgeQuarantine,
+                  busy: busy, recycleBin: recycleEntries, onRecycleRestore: function (entryId) { executeAction('recycle-restore', entryId) }, onRecycleDelete: requestDeleteRecycleEntry, onRecyclePurge: requestPurgeRecycle,
                 })
               : h(StewardConfirm, {
                   model: confirmDialog.model, themeClass: themeClass, returnFocus: confirmDialog.returnFocus || null, onCancel: dismissConfirm, onConfirm: confirmProceed,
@@ -2667,13 +2861,13 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
 .steward-fd-side-card .steward-fd-switch-row{min-height:28px;gap:6px}
 .steward-fd-side-card .steward-fd-switch-title{font-size:12px;font-weight:600;white-space:nowrap}
 .steward-fd-side-card .steward-fd-switch-icon{color:var(--steward-page-accent-text)}
-.steward-fd-nav-foot{margin-top:10px;padding-top:10px;border-top:1px solid var(--steward-page-border);display:flex;flex-direction:column;gap:6px}
+.steward-fd-nav-foot{margin-top:10px;padding-top:10px;border-top:1px solid var(--steward-page-border);display:flex;flex-direction:column;gap:8px}
     .steward-fd-nav-foot-row{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 3px}
-    .steward-fd-nav-links{display:inline-flex;align-items:center;gap:8px;min-width:0}
+    .steward-fd-nav-links{display:inline-flex;align-items:center;gap:6px;min-width:0}
     .steward-fd-version{font-size:11px;line-height:1.4;color:var(--steward-page-muted);font-variant-numeric:tabular-nums}
-    .steward-fd-star{display:inline-flex;align-items:center;gap:2px;color:var(--steward-page-sub);font-size:11px;font-weight:600;line-height:1.4;text-decoration:none;white-space:nowrap}
+    .steward-fd-star{display:inline-flex;align-items:center;gap:3px;min-height:20px;border-radius:5px;color:var(--steward-page-sub);font-size:11px;font-weight:550;line-height:1.4;text-decoration:none;white-space:nowrap}
     .steward-fd-star:hover{color:var(--steward-page-accent-text);text-decoration:none}
-    .steward-fd-github{display:inline-flex;align-items:center;gap:4px;color:var(--steward-page-accent-text);font-size:11px;font-weight:600;text-decoration:none;line-height:1.4}
+    .steward-fd-github{display:inline-flex;align-items:center;gap:3px;min-height:20px;border-radius:5px;color:var(--steward-page-accent-text);font-size:11px;font-weight:600;text-decoration:none;line-height:1.4;white-space:nowrap}
     .steward-fd-github:hover{text-decoration:none}
     .steward-fd-star:focus-visible,.steward-fd-github:focus-visible,.steward-fd-update-btn:focus-visible{outline:2px solid var(--steward-page-focus);outline-offset:2px}
 .steward-fd-update-btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:30px;padding:0 10px;border:1px solid var(--steward-page-border-strong);border-radius:8px;background:var(--steward-page-panel);color:var(--steward-page-text);font:inherit;font-size:11px;font-weight:600;cursor:pointer;transition:background .15s ease,border-color .15s ease}
@@ -2696,7 +2890,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
 .steward-fd-field-row+.steward-fd-field-row{margin-top:9px}
 .steward-fd-field-row>label{padding-top:7px;font-size:12px;font-weight:600;color:var(--steward-page-text)}
 .steward-fd-field-row>label small{display:block;font-size:11px;font-weight:400;line-height:1.45;color:var(--steward-page-muted);margin-top:1px}
-.steward-fd-label{font-size:12px;font-weight:600;color:var(--steward-page-text)}
+.steward-fd-label{display:flex;align-items:baseline;gap:7px;font-size:12px;font-weight:600;color:var(--steward-page-text)}
 .steward-fd-input{width:100%;min-height:34px;border:1px solid var(--steward-page-border-strong);border-radius:8px;background:var(--steward-page-card);color:var(--steward-page-text);padding:6px 10px;font:13px/1.4 ui-sans-serif,system-ui,-apple-system,"Segoe UI","Microsoft YaHei UI",sans-serif;outline:none}
 .steward-fd-input:disabled,.steward-fd-textarea:disabled{opacity:.55;cursor:not-allowed}
 .steward-fd-roots{resize:vertical;min-height:34px;line-height:1.5;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
@@ -2710,7 +2904,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
 .steward-fd-num-step{flex:0 0 auto;width:28px;height:30px;border:0;border-radius:6px;background:transparent;color:var(--steward-page-sub);font:600 16px/1 ui-sans-serif,system-ui,sans-serif;display:inline-flex;align-items:center;justify-content:center;padding:0;cursor:pointer;transition:background .15s ease,color .15s ease}
 .steward-fd-num-step:hover:not(:disabled){background:var(--steward-page-accent-soft);color:var(--steward-page-accent-text)}
 .steward-fd-num-step:active:not(:disabled){background:var(--steward-page-accent-border)}
-.steward-fd-num-step:disabled{opacity:.32;cursor:default}
+.steward-fd-num-step:disabled{opacity:.28;cursor:not-allowed;background:transparent}
 .steward-fd-num-input{flex:1;width:100%;min-width:0;height:30px;border:0;border-radius:0;background:transparent;color:var(--steward-page-text);padding:0 2px;text-align:center;font:600 12px/1 ui-sans-serif,system-ui,sans-serif;outline:none;font-variant-numeric:tabular-nums;-moz-appearance:textfield}
 .steward-fd-num-input::-webkit-outer-spin-button,.steward-fd-num-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .steward-fd-num-input:focus{border-color:var(--steward-page-focus);box-shadow:0 0 0 3px var(--steward-page-focus-ring)}
@@ -2728,7 +2922,7 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
 .steward-fd-knob{position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(20,36,70,.24);transition:transform .15s ease}
 .steward-fd-switch.is-on .steward-fd-knob{transform:translateX(18px)}
 .steward-fd-advanced{margin-top:11px;padding-top:10px;border-top:1px solid var(--steward-page-border)}
-.steward-fd-advanced>summary{list-style:none;display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600;color:var(--steward-page-sub);user-select:none;min-height:24px}
+.steward-fd-advanced>summary{list-style:none;display:flex;align-items:center;justify-content:flex-start;gap:6px;cursor:pointer;font-size:12px;font-weight:600;color:var(--steward-page-sub);user-select:none;min-height:24px}
 .steward-fd-advanced>summary::-webkit-details-marker{display:none}
 .steward-fd-advanced>summary::before{content:"›";display:inline-block;width:12px;font-size:17px;line-height:1;color:var(--steward-page-muted);transition:transform .15s ease}
 .steward-fd-advanced[open]>summary::before{transform:rotate(90deg)}
@@ -2742,22 +2936,19 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
 .steward-fd-badge{flex:0 0 auto;font-size:11px;line-height:1.45;padding:2px 8px;border-radius:999px;background:var(--steward-page-ok-soft);color:var(--steward-page-ok-text);border:1px solid var(--steward-page-ok-border);white-space:nowrap}
 .steward-fd-badge.is-amber{background:var(--steward-page-amber-soft);color:var(--steward-page-amber-text);border-color:var(--steward-page-amber-border)}
 .steward-fd-footer{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:54px;padding:10px 30px;background:var(--steward-page-footer);border-top:1px solid var(--steward-page-border-strong);box-shadow:var(--steward-page-footer-shadow)}
-.steward-fd-footer-msg{min-width:0;font-size:12px;color:var(--steward-page-sub)}
+.steward-fd-footer-msg{display:flex;align-items:center;gap:7px;min-width:0;font-size:12px;line-height:1.45;color:var(--steward-page-muted)}
 .steward-fd-footer-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto}
 .steward-fd-footer .steward-fd-btn{height:32px;min-height:32px}
 .steward-fd-empty{padding:28px;text-align:center;color:var(--steward-page-sub)}
 .steward-fd-page button:focus-visible,.steward-fd-page summary:focus-visible{outline:2px solid var(--steward-page-accent);outline-offset:2px}
 @media(max-width:1120px){.steward-fd-shell{grid-template-columns:178px minmax(0,1fr)}.steward-fd-top{padding:20px 20px 13px}.steward-fd-content{padding:0 20px 12px}.steward-fd-footer{padding:10px 20px}.steward-fd-field-row{grid-template-columns:118px minmax(0,1fr)}.steward-fd-grid4{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:760px){.steward-fd-page{overflow:auto}.steward-fd-shell{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.steward-fd-nav{overflow:visible;border-right:0;border-bottom:1px solid var(--steward-page-border);padding:12px}.steward-fd-brand{padding-bottom:10px}.steward-fd-main{min-height:0}.steward-fd-content{overflow:visible}.steward-fd-top{padding:18px 16px 12px;align-items:flex-start}.steward-fd-content{padding:0 16px 12px}.steward-fd-footer{padding:10px 16px}.steward-fd-presets{grid-template-columns:1fr}.steward-fd-grid4,.steward-fd-grid2{grid-template-columns:1fr}.steward-fd-field-row{grid-template-columns:1fr;gap:5px}.steward-fd-field-row>label{padding-top:0}.steward-fd-quick-row{grid-template-columns:1fr}.steward-fd-start{min-height:40px}.steward-fd-footer{flex-wrap:wrap}}
+@media(max-width:760px){.steward-fd-page{overflow:hidden}.steward-fd-shell{flex:1;min-height:0;grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.steward-fd-nav{overflow:visible;border-right:0;border-bottom:1px solid var(--steward-page-border)}.steward-fd-brand{padding-bottom:10px}.steward-fd-main{min-height:0}.steward-fd-top{align-items:flex-start}.steward-fd-footer{flex-wrap:wrap}.steward-fd-presets{grid-template-columns:1fr}.steward-fd-grid4,.steward-fd-grid2{grid-template-columns:1fr}.steward-fd-field-row{grid-template-columns:1fr;gap:5px}.steward-fd-field-row>label{padding-top:0}.steward-fd-quick-row{grid-template-columns:1fr}.steward-fd-start{min-height:40px}}
 @media(prefers-reduced-motion:reduce){.steward-fd-page,.steward-fd-page *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 /* v0.3.3 表单状态、分段控件与页脚 */
-.steward-fd-label{display:flex;align-items:baseline;gap:7px}
 .steward-fd-label-note{font-size:11px;line-height:1.4;font-weight:400;color:var(--steward-page-muted);white-space:nowrap}
 .steward-fd-field-msg{display:block;font-size:11px;line-height:1.5;font-weight:500;color:var(--steward-page-red);margin-top:2px;overflow-wrap:anywhere}
 .steward-fd-input[aria-invalid="true"],.steward-fd-textarea[aria-invalid="true"],.steward-fd-num-input[aria-invalid="true"]{border-color:var(--steward-page-red);box-shadow:0 0 0 2px color-mix(in srgb,var(--steward-page-red) 16%,transparent)}
 .steward-fd-num-ctrl:has(.steward-fd-num-input[aria-invalid="true"]){border-color:var(--steward-page-red);box-shadow:0 0 0 2px color-mix(in srgb,var(--steward-page-red) 16%,transparent)}
-.steward-fd-num-step:disabled{opacity:.28;cursor:not-allowed;background:transparent}
-.steward-fd-advanced>summary{justify-content:flex-start}
 .steward-fd-adv-summary{margin-left:auto;display:inline-flex;align-items:center;max-width:65%;padding:2px 8px;border:1px solid var(--steward-page-accent-border);border-radius:999px;background:var(--steward-page-accent-soft);color:var(--steward-page-accent-text);font-size:11px;font-weight:600;line-height:1.45;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .steward-fd-adv-default{margin-left:auto;color:var(--steward-page-muted);font-size:11px;font-weight:400;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .steward-fd-hf-field{display:flex;flex-direction:column;gap:10px}
@@ -2770,7 +2961,6 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
 .steward-fd-ssl-warning{border-color:var(--steward-page-amber-border);background:linear-gradient(135deg,var(--steward-page-amber-soft),var(--steward-page-panel) 58%)}
 .steward-fd-danger-note{display:flex;align-items:flex-start;gap:4px;margin-top:10px;padding:8px 10px;border:1px solid var(--steward-page-amber-border);border-radius:8px;background:var(--steward-page-amber-soft);color:var(--steward-page-amber-text);font-size:12px;line-height:1.55}
 .steward-fd-danger-note strong{flex:0 0 auto;font-weight:700}
-.steward-fd-footer-msg{display:flex;align-items:center;gap:7px;min-width:0;font-size:12px;line-height:1.45;color:var(--steward-page-muted)}
 .steward-fd-footer-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .steward-fd-footer-msg.is-dirty{color:var(--steward-page-accent-text);font-weight:600}
 .steward-fd-footer-msg.is-saved{color:var(--steward-page-ok-text);font-weight:600}
@@ -2778,17 +2968,11 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
 .steward-fd-save-dot{flex:0 0 auto;display:block;width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 0 3px color-mix(in srgb,currentColor 17%,transparent)}
 .steward-fd-footer-msg.is-dirty .steward-fd-save-dot{animation:steward-save-breathe 2s ease-in-out infinite}
 .steward-fd-footer .steward-fd-btn:disabled{opacity:.4;filter:grayscale(.3);box-shadow:none;cursor:not-allowed}
-.steward-fd-nav-foot{gap:8px}
-.steward-fd-nav-links{gap:6px}
-.steward-fd-star,.steward-fd-github{display:inline-flex;align-items:center;gap:3px;min-height:20px;text-decoration:none;border-radius:5px;white-space:nowrap}
 .steward-fd-star:link,.steward-fd-star:visited,.steward-fd-star:hover,.steward-fd-star:active,.steward-fd-star:focus-visible,.steward-fd-github:link,.steward-fd-github:visited,.steward-fd-github:hover,.steward-fd-github:active,.steward-fd-github:focus-visible{text-decoration:none}
 .steward-fd-star svg,.steward-fd-github svg{flex:0 0 auto}
 .steward-fd-star-label{font-size:11px;line-height:1.4}
-.steward-fd-star{color:var(--steward-page-sub);font-weight:550}
-.steward-fd-github{color:var(--steward-page-accent-text);font-weight:600}
 @keyframes steward-save-breathe{0%,100%{opacity:1}50%{opacity:.45}}
 @media(max-width:1120px){
-  .steward-fd-nav-links{gap:6px}
   .steward-fd-label{flex-wrap:wrap;gap:3px 7px}
 }
 @media(max-width:760px){
@@ -2801,8 +2985,6 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
 }
 /* 窄屏仍由内容区内部滚动，页脚保留在网格底行，不能随溢出内容浮到中部 */
 @media(max-width:760px){
-  .steward-fd-page{overflow:hidden}
-  .steward-fd-shell{flex:1;min-height:0}
   .steward-fd-main{grid-template-rows:auto minmax(0,1fr) auto}
   .steward-fd-content{min-height:0;overflow-y:auto}
 }
@@ -3773,10 +3955,11 @@ button.steward-fd-cleanup-opt:focus-visible{outline:1.5px solid var(--steward-bl
       mergePickedDirectory: mergePickedDirectory,
       sortTasksForDisplay: sortTasksForDisplay,
       cancelConfirmModel: cancelConfirmModel,
-      clearConfirmModel: clearConfirmModel,
       cleanupConfirmModel: cleanupConfirmModel,
       quarantineClearConfirmModel: quarantineClearConfirmModel,
+  quarantineDeleteConfirmModel: quarantineDeleteConfirmModel,
       cleanupTasksOf: cleanupTasksOf,
+      taskCleanupTasksOf: taskCleanupTasksOf,
       StewardConfirm: StewardConfirm,
       StewardCleanupDialog: StewardCleanupDialog,
       headlineTasks: headlineTasks,

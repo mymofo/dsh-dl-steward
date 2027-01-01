@@ -256,11 +256,12 @@ export function createTasksTool(manager, toolOptions = {}) {
   const ledger = toolOptions.ledger || manager.auditLedger || null
   return {
     name: TASKS_TOOL_NAME,
-    description: '查看/等待/暂停/继续/取消/移除 dsh-dl-steward 的下载任务，以及生成只读摘要、解释提速决策、体检和探测线路、查看审计，治理孤儿分片、清理已使用下载与恢复隔离区。action: summary（单行，适合每轮上下文）、list（全部任务）、get（单个任务，含基线→各轮测速→净增益→停止原因的结构化提速回执）、wait（等待任务结束，可带 taskId，省略则等待全部未结束任务）、pause、resume、cancel、remove、mark_used（把已完成的下载标记为已使用/已转移，供清理使用）、unmark_used（取消使用标记）、cleanup_used（列出或清理仍留在下载目录的已使用/已转移文件；默认 dryRun，只有 dryRun:false 且 confirm:true 才真正移入回收站/隔离区；单次最多 200 项，ids 省略=全部候选、显式空数组=不选任何文件，removeRecords:true 时同时移除任务记录但隔离区文件仍可恢复）、quarantine_list（查看回收站失败时回退保存的隔离区文件）、quarantine_restore（把指定 entry 恢复到原位置或目标位置，不覆盖同名文件）、quarantine_purge（永久清空隔离区或指定 entry；默认只返回计划，需 dryRun:false 且 confirm:true 才执行）、diagnostics（导出脱敏 JSON 诊断包）、doctor（本地环境体检：代理/证书/目录/磁盘/主机画像，不联网）、probe（只读取每个候选线路少量前缀，报告 Range/速度/建议，不创建任务）、audit（append-only 本地审计账本最近事件，可按 type 过滤）、orphans（扫描未被任务引用的 .steward.part）、cleanup_orphans（只清理超过 minAgeMs 的孤儿分片，默认 24 小时；未确认时只返回 dryRun 计划）。',
+    description: '查看/等待/暂停/继续/取消/移除 dsh-dl-steward 的下载任务，以及生成只读摘要、解释提速决策、体检和探测线路、查看审计，治理孤儿分片、清理已使用下载与恢复隔离区。action: summary（单行，适合每轮上下文）、list（全部任务）、get（单个任务，含基线→各轮测速→净增益→停止原因的结构化提速回执）、wait（等待任务结束，可带 taskId，省略则等待全部未结束任务）、pause、resume、cancel、remove、mark_used（把已完成的下载标记为已使用/已转移，供清理使用）、unmark_used（取消使用标记）、cleanup_used（列出或清理仍留在下载目录的已使用/已转移文件；默认 dryRun，只有 dryRun:false 且 confirm:true 才真正移入系统回收站；只允许进入系统回收站，失败会保留原文件与任务记录并报错，不做其他移动；单次最多 200 项，ids 省略=全部候选、显式空数组=不选任何文件，removeRecords:true 时只移除清理成功的任务记录）、quarantine_list（查看旧版本遗留的历史隔离区文件）、quarantine_restore（把指定 entry 恢复到原位置或目标位置，不覆盖同名文件）、quarantine_purge（永久清空隔离区或指定 entry；默认只返回计划，需 dryRun:false 且 confirm:true 才执行）、recycle_list（查看经下载管家清理到系统回收站的文件）、recycle_restore（从系统回收站恢复到原位置，不覆盖同名文件）、recycle_purge（单条或一键永久清理下载管家回收站条目；未确认只返回计划）、diagnostics（导出脱敏 JSON 诊断包）、doctor（本地环境体检：代理/证书/目录/磁盘/主机画像，不联网）、probe（只读取每个候选线路少量前缀，报告 Range/速度/建议，不创建任务）、audit（append-only 本地审计账本最近事件，可按 type 过滤）、orphans（扫描未被任务引用的 .steward.part）、cleanup_orphans（只清理超过 minAgeMs 的孤儿分片，默认 24 小时；未确认时只返回 dryRun 计划）。',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['summary', 'list', 'get', 'wait', 'pause', 'resume', 'cancel', 'remove', 'mark_used', 'unmark_used', 'cleanup_used', 'quarantine_list', 'quarantine_restore', 'quarantine_purge', 'diagnostics', 'doctor', 'probe', 'audit', 'events', 'orphans', 'cleanup_orphans', 'orphan_policy'] },
+        action: { type: 'string', enum: ['summary', 'list', 'get', 'wait', 'pause', 'resume', 'cancel', 'remove', 'mark_used', 'unmark_used', 'cleanup_used', 'quarantine_list', 'quarantine_restore', 'quarantine_purge', 'recycle_list', 'recycle_restore', 'recycle_purge', 'diagnostics', 'doctor', 'probe', 'audit', 'events', 'orphans', 'cleanup_orphans', 'orphan_policy'] },
+
         taskId: { type: 'string', description: '任务 ID（get/pause/resume/cancel/remove/mark_used/unmark_used 必填；wait 可选）。' },
         timeoutMs: { type: 'integer', minimum: 1000, maximum: 600000, description: 'wait 时最长等待毫秒数（默认 60000）。' },
         deleteFile: { type: 'boolean', description: 'remove 时是否同时删除已下载文件（默认 false）。' },
@@ -327,18 +328,23 @@ export function createTasksTool(manager, toolOptions = {}) {
           if (c.dryRun === true) {
             const list = Array.isArray(c.candidates) ? c.candidates : []
             const extra = c.truncated === true ? '\n本次最多处理 ' + String(c.limit || 200) + ' 项，共匹配 ' + String(c.total || list.length) + ' 项；剩余请分批确认。' : ''
-            return [{ type: 'text', text: list.length === 0 ? 'dsh-dl-steward：没有可清理的已使用文件。' : 'dsh-dl-steward 发现 ' + list.length + ' 个可清理的已使用文件（共 ' + formatBytes(c.bytes || 0) + '）：\n' + list.map((item) => '- ' + (item.fileName || item.id) + ' · ' + formatBytes(item.size || 0) + ' · ' + (item.usageState === 'transferred' ? '已转移' : '已使用')).join('\n') + extra + '\n确认后传 dryRun:false 且 confirm:true 才会移入回收站/隔离区。' }]
+            return [{ type: 'text', text: list.length === 0 ? 'dsh-dl-steward：没有可清理的已使用文件。' : 'dsh-dl-steward 发现 ' + list.length + ' 个可清理的已使用文件（共 ' + formatBytes(c.bytes || 0) + '）：\n' + list.map((item) => '- ' + (item.fileName || item.id) + ' · ' + formatBytes(item.size || 0) + ' · ' + (item.usageState === 'transferred' ? '已转移' : '已使用')).join('\n') + extra + '\n确认后传 dryRun:false 且 confirm:true 只会移入系统回收站；失败会保留原文件并报错。' }]
           }
           const failed = Array.isArray(c.failed) ? c.failed : []
-          const results = Array.isArray(c.results) ? c.results : []
-          const quarantined = results.filter((item) => item.ok === true && item.via === 'quarantine')
-          const quarantineNote = quarantined.length > 0 ? '；其中 ' + quarantined.length + ' 个进入隔离区，可用 quarantine_list 查看并恢复' : ''
           const truncatedNote = c.truncated === true ? '；本次只处理了前 ' + String(c.limit || 200) + ' 项，共匹配 ' + String(c.total || 0) + ' 项' : ''
-          return [{ type: 'text', text: 'dsh-dl-steward：已清理 ' + String(c.count || 0) + ' 个已使用文件，释放 ' + formatBytes(c.bytes || 0) + quarantineNote + truncatedNote + (failed.length ? '；失败 ' + failed.length + ' 个：' + failed.map((f) => (f.fileName || f.id || '') + '（' + (f.error || '未知错误') + '）').join('、') : '') + '。' }]
+          return [{ type: 'text', text: 'dsh-dl-steward：已清理 ' + String(c.count || 0) + ' 个已使用文件（已移入系统回收站），释放 ' + formatBytes(c.bytes || 0) + truncatedNote + (failed.length ? '；失败 ' + failed.length + ' 个：' + failed.map((f) => (f.fileName || f.id || '') + '（' + (f.error || '未知错误') + '）').join('、') : '') + '。' }]
         }
         if (args && args.action === 'quarantine_list') {
           const list = Array.isArray(value.quarantine) ? value.quarantine : []
-          return [{ type: 'text', text: list.length === 0 ? 'dsh-dl-steward：隔离区为空。' : 'dsh-dl-steward 隔离区共 ' + list.length + ' 个文件：\n' + list.map((item) => '- ' + item.id + ' · ' + formatBytes(item.size || 0) + (item.recoverable ? ' · 可恢复到原位置' : ' · 缺少原始路径记录')).join('\n') }]
+          return [{ type: 'text', text: list.length === 0 ? 'dsh-dl-steward：历史隔离区为空。' : 'dsh-dl-steward 历史隔离区（仅旧版本遗留）共 ' + list.length + ' 个文件：\n' + list.map((item) => '- ' + item.id + ' · ' + formatBytes(item.size || 0) + (item.recoverable ? ' · 可恢复到原位置' : ' · 缺少原始路径记录')).join('\n') }]
+        }
+        if (args && args.action === 'recycle_list') {
+          const list = Array.isArray(value.recycleBin) ? value.recycleBin : []
+          return [{ type: 'text', text: list.length === 0 ? 'dsh-dl-steward：管家回收站为空。' : 'dsh-dl-steward 回收站（仅本插件清理到系统回收站的文件）共 ' + list.length + ' 个：\n' + list.map((item) => '- ' + (item.fileName || item.id) + ' · ' + formatBytes(item.size || 0) + (item.deletedAt ? ' · ' + String(item.deletedAt).slice(0, 16).replace('T', ' ') : '')).join('\n') }]
+        }
+        if (args && args.action === 'recycle_purge') {
+          const p = value.purge || {}
+          return [{ type: 'text', text: p.dryRun === true ? 'dsh-dl-steward 清空回收站是永久删除：待清理 ' + String(p.count || 0) + ' 个文件（' + formatBytes(p.bytes || 0) + '）。确认后传 dryRun:false 且 confirm:true。' : 'dsh-dl-steward：已永久清理回收站 ' + String(p.purged || 0) + ' 个文件，释放 ' + formatBytes(p.bytes || 0) + (p.failed && p.failed.length ? '；失败 ' + p.failed.length + ' 个' : '') + '。' }]
         }
         if (args && args.action === 'quarantine_purge') {
           const p = value.purge || {}
@@ -409,6 +415,23 @@ export function createTasksTool(manager, toolOptions = {}) {
           return { ok: true, cleanup }
         }
         if (action === 'quarantine_list') return { ok: true, quarantine: manager.listQuarantine() }
+        if (action === 'recycle_list') return { ok: true, recycleBin: manager.listManagedRecycleBin() }
+        if (action === 'recycle_restore') {
+          const entry = typeof args.entry === 'string' && args.entry.trim() !== '' ? args.entry.trim() : id
+          if (entry === '') return { ok: false, error: 'recycle_restore 需要 entry' }
+          const restored = await manager.restoreManagedRecycle(entry)
+          return { ok: true, restored, recycleBin: manager.listManagedRecycleBin() }
+        }
+        if (action === 'recycle_purge') {
+          const entries = manager.listManagedRecycleBin()
+          const entry = typeof args.entry === 'string' && args.entry.trim() !== '' ? args.entry.trim() : ''
+          const wanted = entry ? entries.filter((item) => item.id === entry) : entries
+          if (!isConfirmedAction(args)) {
+            return { ok: true, purge: { dryRun: true, count: wanted.length, bytes: wanted.reduce((sum, item) => sum + (Number(item.size) || 0), 0), entries: wanted } }
+          }
+          const purge = await manager.purgeManagedRecycle({ confirm: true, ...(entry ? { entry } : {}) })
+          return { ok: true, purge, recycleBin: manager.listManagedRecycleBin() }
+        }
         if (action === 'quarantine_restore') {
           if (typeof args.entry !== 'string' || args.entry.trim() === '') return { ok: false, error: 'quarantine_restore 需要 entry' }
           const restored = await manager.restoreQuarantine(args.entry.trim())
@@ -570,10 +593,13 @@ function guardReportFor(manager) {
 function tasksPayload(manager, extra) {
   let quarantine = []
   try { quarantine = typeof manager.listQuarantine === 'function' ? manager.listQuarantine() : [] } catch { quarantine = [] }
+  let recycleBin = []
+  try { recycleBin = typeof manager.listManagedRecycleBin === 'function' ? manager.listManagedRecycleBin() : [] } catch { recycleBin = [] }
   return Object.assign({
     ok: true,
     tasks: manager.list(),
     quarantine,
+    recycleBin,
     revision: manager.revision || 0,
     serverTime: Date.now(),
     plugin: manager.pluginInfo || null,
@@ -715,8 +741,16 @@ export function createTasksHandler(manager, options = {}) {
       try {
         if (action === 'clear') {
           let removed = 0
+          const hasIds = Array.isArray(body.value.ids)
+          const idSet = new Set(hasIds ? body.value.ids.filter((item) => typeof item === 'string' && item.trim() !== '').map((item) => item.trim()) : [])
           for (const task of manager.list()) {
-            if (!FINISHED_TASK_STATUSES.has(task.status)) continue
+            if (hasIds) {
+              // Task cleanup only removes completed records whose file is gone
+              // or that were already cleaned to the recycle bin (grey rows).
+              if (!idSet.has(task.id)) continue
+              const cleaned = Boolean(task.cleanedAt || task.cleanedBy === 'cleanup-used') && task.fileExists !== true
+              if (task.status !== 'completed' || !(task.fileExists === false || cleaned)) continue
+            } else if (!FINISHED_TASK_STATUSES.has(task.status)) continue
             await manager.remove(task.id, { deleteFile: false })
             removed++
           }
@@ -731,6 +765,19 @@ export function createTasksHandler(manager, options = {}) {
             removeRecords: request.removeRecords,
           })
           sendJson(res, 200, tasksPayload(manager, { cleanup }))
+          return
+        }
+        if (action === 'recycle-restore' || action === 'recycle_restore') {
+          const entry = typeof body.value.entry === 'string' && body.value.entry.trim() !== '' ? body.value.entry.trim() : id
+          if (entry === '') { sendJson(res, 400, { ok: false, error: '缺少回收站条目 ID' }); return }
+          const restored = await manager.restoreManagedRecycle(entry)
+          sendJson(res, 200, tasksPayload(manager, { restored }))
+          return
+        }
+        if (action === 'recycle-purge' || action === 'recycle_purge') {
+          const entry = typeof body.value.entry === 'string' && body.value.entry.trim() !== '' ? body.value.entry.trim() : id
+          const purge = await manager.purgeManagedRecycle({ confirm: body.value.confirm === true, ...(entry ? { entry } : {}) })
+          sendJson(res, 200, tasksPayload(manager, { purge }))
           return
         }
         if (action === 'quarantine-restore' || action === 'quarantine_restore') {

@@ -24,7 +24,7 @@ const fakeReact = {
   },
 }
 const plugin = definition.factory((name) => name === 'react' ? fakeReact : {})
-const { StewardConfirm, StewardCleanupDialog, cancelConfirmModel, clearConfirmModel, cleanupConfirmModel } = plugin.__testing
+const { StewardConfirm, StewardCleanupDialog, cancelConfirmModel, cleanupConfirmModel, quarantineDeleteConfirmModel } = plugin.__testing
 
 function walk(node, output = []) {
   if (!node || typeof node !== 'object') return output
@@ -59,7 +59,7 @@ function drawCleanup(model, themeClass, handlers) {
   return StewardCleanupDialog({ model, themeClass, onCancel: handlers.onCancel, onConfirm: handlers.onConfirm })
 }
 
-test('取消与清理各自只有一个紧凑模型：有标题、一句后果说明和两个按钮', () => {
+test('取消与统一清理各自只有一个紧凑模型：清理卡合并任务清理与文件清理', () => {
   assert.equal(cancelConfirmModel(null), null)
   assert.equal(cancelConfirmModel(undefined), null)
   assert.equal(cancelConfirmModel('task-1'), null)
@@ -69,26 +69,40 @@ test('取消与清理各自只有一个紧凑模型：有标题、一句后果�
     description: '将停止下载并删除已下载的临时文件，删除后无法恢复。',
     safeLabel: '继续下载', actionLabel: '取消下载',
   })
-  for (const value of [0, -1, 'abc', null, undefined, NaN]) assert.equal(clearConfirmModel(value), null)
-  assert.deepEqual(clearConfirmModel('7'), {
-    kind: 'clear', tone: 'neutral', icon: 'list', title: '清任务记录',
-    description: '只移除列表中的已完成任务卡片，不删除下载目录里的文件。',
-    statLabel: '将清除记录', statValue: '7 条',
-    note: '下载目录中的文件会完整保留，磁盘空间不会变化。',
-    safeLabel: '取消', actionLabel: '清任务记录',
-  })
+  assert.equal(cleanupConfirmModel([]), null)
   const cleanup = cleanupConfirmModel([
     { id: 'a', fileName: 'a.bin', cleanupSize: 1024, usageState: 'used' },
     { id: 'b', fileName: 'b.tgz', cleanupSize: 512, usageState: 'transferred' },
-  ])
+  ], {
+    taskCandidates: [
+      { id: 't1', fileName: 'old.bin', size: 2048 },
+      { id: 't2', fileName: 'gone.bin', size: 0 },
+    ],
+    recycleCount: 3,
+  })
   assert.equal(cleanup.kind, 'cleanup-used')
   assert.equal(cleanup.tone, 'danger')
-  assert.equal(cleanup.title, '清理已使用文件')
-  assert.equal(cleanup.statValue, '2 项 · 1.5 KB')
-  assert.equal(cleanup.actionLabel, '移入回收站并清理 2 项')
+  assert.equal(cleanup.icon, 'trash')
+  assert.equal(cleanup.title, '清理')
+  assert.equal(cleanup.description, '')
   assert.equal(cleanup.candidates.length, 2)
-  assert.equal(cleanupConfirmModel([]), null)
-  for (const model of [cancel, clearConfirmModel(7), cleanup]) {
+  assert.deepEqual(cleanup.taskCandidates, [
+    { id: 't1', fileName: 'old.bin', size: 2048 },
+    { id: 't2', fileName: 'gone.bin', size: 0 },
+  ])
+  assert.equal(cleanup.recycleCount, 3)
+  assert.equal(cleanup.safeLabel, '取消')
+  assert.equal(cleanup.actionLabel, '清理')
+  assert.equal('statValue' in cleanup, false)
+  assert.equal('note' in cleanup, false)
+  const tasksOnly = cleanupConfirmModel([], { taskCandidates: [{ id: 't1', fileName: 'old.bin', size: 1 }] })
+  assert.ok(tasksOnly)
+  assert.equal(tasksOnly.candidates.length, 0)
+  assert.equal(tasksOnly.taskCandidates.length, 1)
+  const recycleOnly = cleanupConfirmModel([], { recycleCount: 1 })
+  assert.ok(recycleOnly)
+  assert.equal(recycleOnly.title, '清理')
+  for (const model of [cancel, cleanup, tasksOnly, recycleOnly]) {
     assert.equal('steps' in model, false, '不再生成多步内容')
     assert.equal('step' in model || 'total' in model, false)
   }
@@ -138,12 +152,12 @@ test('取消弹窗是单步危险态：红色确认按钮只点一次就发出�
   assert.deepEqual(calls, { cancel: 1, confirm: 1 }, '危险按钮单击一次即发出确认，没有中间步骤')
 })
 
-test('清理弹窗使用已确认的紧凑样式：图标在标题左侧、说明不删文件、清单可滚动限高', () => {
+test('统一清理弹窗：垃圾桶图标、任务清理与文件清理分区、宽度按图1、无隔离区和重复说明', () => {
   const source = testSource
-  assert.match(source, /\.steward-fd-cleanup-card\{[^}]*max-height:calc\(100vh - 32px\);max-height:calc\(100dvh - 32px\);max-height:100%[^}]*overflow:auto/)
+  assert.match(source, /\.steward-fd-cleanup-card\{[^}]*width:min\(400px,100%\)[^}]*max-height:calc\(100vh - 32px\);max-height:calc\(100dvh - 32px\);max-height:100%[^}]*overflow:auto/)
   assert.match(source, /\.steward-fd-cleanup-card\{[^}]*box-shadow:0 20px 55px rgba\(15,23,42,\.26\)/)
   assert.match(source, /\.steward-fd-cleanup-backdrop\{overflow:auto;background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none\}/, '清理弹窗不显示灰色遮罩层')
-  assert.match(source, /\.steward-fd-confirm-backdrop\.steward-fd-cleanup-backdrop\{background:transparent;-webkit-backdrop-filter:none;backdrop-filter:none\}/)
+  assert.doesNotMatch(source, /\.steward-fd-confirm-backdrop\.steward-fd-cleanup-backdrop\{/, '不保留重复的复合遮罩选择器')
   assert.match(source, /portalToBody\(confirmDialog/, '弹窗通过 ReactDOM portal 挂到页面顶层，避免被任务栏容器裁切')
   assert.match(source, /var gap = 4/, '弹窗底部与任务栏顶部保持 4px 间距')
   assert.match(source, /Math\.round\(window\.innerWidth - rect\.right\)/, '弹窗右边与任务栏右边对齐')
@@ -151,60 +165,149 @@ test('清理弹窗使用已确认的紧凑样式：图标在标题左侧、说�
   assert.match(source, /anchorRef: pillRef/, '任务栏元素作为弹窗定位锚点')
   assert.match(source, /position: 'fixed', right: anchorPos\.right \+ 'px', bottom: anchorPos\.bottom \+ 'px'/, '按任务栏位置固定到右下侧')
   assert.match(source, /\.steward-fd-cleanup-list\{[^}]*max-height:min\(156px,30dvh\)[^}]*overflow-y:auto/)
+  assert.match(source, /\.steward-fd-cleanup-card\[data-view="cleanup"\]\{[^}]*height:min\(352px,calc\(100dvh - 32px\)\)[^}]*overflow:hidden/, '清理卡固定高度')
+  assert.match(source, /\.steward-fd-cleanup-section\[data-section="files"\] \.steward-fd-cleanup-list\{[^}]*flex:1 1 auto;min-height:0;max-height:none;[^}]*overflow-y:auto/, '文件列表在固定高度内滚动')
   assert.match(source, /\.steward-fd-cleanup-head\{display:flex;align-items:center;gap:8px/)
+  const model = cleanupConfirmModel([
+    { id: 'a', fileName: 'a.bin', cleanupSize: 1024, usageState: 'used' },
+  ], { taskCandidates: [{ id: 't1', fileName: 'old.bin', size: 2048 }] })
   for (const themeClass of ['steward-fd-light', 'steward-fd-dark']) {
-    const calls = { cancel: 0, confirm: 0 }
-    const tree = drawCleanup(clearConfirmModel(7), themeClass, { onCancel() { calls.cancel += 1 }, onConfirm() { calls.confirm += 1 } })
+    const calls = { cancel: 0, confirm: null }
+    const tree = drawCleanup(model, themeClass, { onCancel() { calls.cancel += 1 }, onConfirm(result) { calls.confirm = result } })
     const nodes = walk(tree)
     const backdrop = nodes.find((node) => hasClass(node, 'steward-fd-confirm-backdrop'))
     assert.equal(hasClass(backdrop, themeClass), true)
     const dialog = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-card'))
-    assert.equal(dialog.props['data-tone'], 'neutral')
-    assert.equal(dialog.props['data-kind'], 'clear')
+    assert.equal(dialog.props['data-tone'], 'danger')
+    assert.equal(dialog.props['data-kind'], 'cleanup-used')
+    assert.equal(dialog.props['data-view'], 'cleanup')
     assert.equal('data-step' in dialog.props, false)
     const glyph = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-glyph'))
-    assert.equal(glyph.children[0].type.name, 'ListMinusIcon')
-    assert.equal(text(nodes.find((node) => node.props.id === 'steward-fd-cleanup-title')), '清任务记录')
-    assert.equal(text(nodes.find((node) => node.props.id === 'steward-fd-cleanup-desc')), '只移除列表中的已完成任务卡片，不删除下载目录里的文件。')
-    assert.match(text(dialog), /将清除记录7 条/)
-    assert.ok(nodes.find((node) => hasClass(node, 'steward-fd-cleanup-note') && /磁盘空间不会变化/.test(text(node))))
-    const buttons = nodes.filter((node) => node.type === 'button')
-    assert.deepEqual(buttons.map(text), ['取消', '清任务记录'])
+    assert.equal(glyph.children[0].type.name, 'TrashIcon')
+    assert.equal(text(nodes.find((node) => node.props.id === 'steward-fd-cleanup-title')), '清理')
+    const sections = nodes.filter((node) => hasClass(node, 'steward-fd-cleanup-section'))
+    assert.deepEqual(sections.map((node) => node.props['data-section']), ['tasks', 'files'])
+    const taskButton = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-task-btn'))
+    assert.ok(taskButton, '任务清理改为按钮替代标题')
+    assert.equal(text(taskButton), '任务清理（1 条）')
+    assert.equal(text(nodes.find((node) => hasClass(node, 'steward-fd-cleanup-task-hint'))), '只清已完成且不在磁盘的任务')
+    assert.equal(text(sections[0]), '任务清理（1 条）只清已完成且不在磁盘的任务')
+    assert.match(text(sections[1]), /^文件删除删除下载目录中的已使用 \/ 已转移文件，移入系统回收站/)
+    const filesFoot = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-files-foot'))
+    assert.ok(filesFoot, '勾选总数移到文件列表下方')
+    const selectAll = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-selectall'))
+    assert.ok(selectAll, '文件列表下方提供全选按钮')
+    assert.equal(text(selectAll), '全选')
+    assert.equal(selectAll.props['data-all'], 'true')
+    assert.equal(selectAll.props['aria-pressed'], 'true')
+    const removeRecordsToggle = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-removerecords'))
+    assert.ok(removeRecordsToggle, '全选右侧提供清理记录勾选框')
+    assert.equal(text(removeRecordsToggle), '清理记录')
+    assert.equal(removeRecordsToggle.props.role, 'checkbox')
+    assert.equal(removeRecordsToggle.props['aria-checked'], 'false')
+    assert.match(removeRecordsToggle.props.title, /勾选后，该文件的任务记录也一并删除；不勾选则由上方任务清理按钮执行/)
+    const footTools = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-foot-tools'))
+    assert.deepEqual(footTools.children.map(text), ['全选', '清理记录'], '清理记录勾选框位于全选右侧')
+    assert.equal(text(nodes.find((node) => hasClass(node, 'steward-fd-cleanup-selected'))), '已选 1 项 · 1.0 KB')
+    assert.equal(nodes.some((node) => hasClass(node, 'steward-fd-cleanup-options')), false, '旧静态说明行已移除')
+    assert.equal(nodes.some((node) => hasClass(node, 'steward-fd-cleanup-dest')), false, '冗余的移入系统回收站静态提示已移除')
+    assert.equal(nodes.some((node) => hasClass(node, 'steward-fd-radio')), false, '旧伪单选圆点已移除')
+    assert.doesNotMatch(text(dialog), /隔离区|同时清除对应任务记录|清任务记录|清理已使用文件/)
+    assert.equal(nodes.some((node) => hasClass(node, 'steward-fd-cleanup-note')), false, '清理视图不再重复底部说明框')
+    const buttons = nodes.filter((node) => hasClass(node, 'steward-fd-cleanup-btn'))
+    assert.deepEqual(buttons.map(text), ['取消', '删除（1 项）'], '底部主按钮改为删除')
     assert.equal(hasClass(buttons[0], 'is-safe'), true)
-    assert.equal(hasClass(buttons[1], 'is-danger'), false)
+    assert.equal(hasClass(buttons[1], 'is-danger'), true)
     buttons[0].props.onClick()
+    assert.equal(calls.cancel, 1)
+    taskButton.props.onClick()
+    assert.deepEqual(calls.confirm, { mode: 'tasks', ids: ['t1'] }, '任务清理只提交任务 ID')
     buttons[1].props.onClick()
-    assert.deepEqual(calls, { cancel: 1, confirm: 1 }, '清任务记录单击一次就确认，不再二次询问')
+    assert.deepEqual(calls.confirm, { mode: 'files', ids: ['a'], removeRecords: false }, '未勾选清理记录时只删除文件，不动任务记录')
   }
 })
 
-test('清理已使用文件弹窗使用红色告警样式：文件列表可勾选、默认全选、可同时清记录', () => {
+test('文件清理列表默认全选、可取消勾选，未选中时禁用并显示请选择文件', () => {
   const model = cleanupConfirmModel([
     { id: 'a', fileName: '视频素材.mp4', cleanupSize: 128 * 1024 * 1024, usageState: 'used', usedBy: 'manual' },
     { id: 'b', fileName: 'dsh-plugin.tgz', cleanupSize: 750 * 1024, usageState: 'used', usedBy: 'open' },
   ])
   for (const themeClass of ['steward-fd-light', 'steward-fd-dark']) {
-    const calls = { cancel: 0, confirm: null }
-    const tree = drawCleanup(model, themeClass, { onCancel() { calls.cancel += 1 }, onConfirm(result) { calls.confirm = result } })
-    const nodes = walk(tree)
-    const dialog = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-card'))
-    assert.equal(dialog.props['data-tone'], 'danger')
-    assert.equal(dialog.props['data-kind'], 'cleanup-used')
-    assert.equal(text(nodes.find((node) => node.props.id === 'steward-fd-cleanup-title')), '清理已使用文件')
-    const glyph = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-glyph'))
-    assert.equal(glyph.children[0].type.name, 'TrashIcon')
-    const rows = nodes.filter((node) => hasClass(node, 'steward-fd-cleanup-row'))
+    render.effects = []
+    render.refs = []
+    render.states = []
+    render.hookIndex = 0
+    const calls = { confirm: null }
+    const props = { model, themeClass, onCancel() {}, onConfirm(result) { calls.confirm = result } }
+    let nodes = walk(StewardCleanupDialog(props))
+    let rows = nodes.filter((node) => hasClass(node, 'steward-fd-cleanup-row'))
     assert.equal(rows.length, 2)
     assert.ok(rows.every((row) => row.props.role === 'checkbox' && row.props['aria-checked'] === 'true'))
-    const buttons = nodes.filter((node) => node.type === 'button')
-    const confirm = buttons.find((node) => hasClass(node, 'is-ok'))
+    let buttons = nodes.filter((node) => node.type === 'button')
+    let confirm = buttons.find((node) => hasClass(node, 'is-ok'))
     assert.equal(hasClass(confirm, 'is-danger'), true)
-    assert.equal(text(confirm), '移入回收站并清理 2 项')
+    assert.equal(text(confirm), '删除（2 项）')
     confirm.props.onClick()
-    assert.deepEqual(calls.confirm, { ids: ['a', 'b'], removeRecords: false })
-    const cancel = buttons.find((node) => hasClass(node, 'is-safe'))
-    cancel.props.onClick()
-    assert.equal(calls.cancel, 1)
+    assert.deepEqual(calls.confirm, { mode: 'files', ids: ['a', 'b'], removeRecords: false })
+    // 全选按钮默认处于全选态，点击一次取消全部勾选；再点一次恢复全选。
+    let selectAll = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-selectall'))
+    assert.equal(selectAll.props['data-all'], 'true')
+    selectAll.props.onClick()
+    render.effects = []
+    render.refs = []
+    render.hookIndex = 0
+    nodes = walk(StewardCleanupDialog(props))
+    rows = nodes.filter((node) => hasClass(node, 'steward-fd-cleanup-row'))
+    assert.ok(rows.every((row) => row.props['aria-checked'] === 'false'), '全选按钮可取消全部文件')
+    selectAll = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-selectall'))
+    assert.equal(selectAll.props['data-all'], 'false')
+    assert.equal(text(nodes.find((node) => hasClass(node, 'steward-fd-cleanup-selected'))), '已选 0 项 · 0 B')
+    buttons = nodes.filter((node) => node.type === 'button')
+    confirm = buttons.find((node) => hasClass(node, 'is-ok'))
+    assert.equal(confirm.props.disabled, true)
+    assert.equal(text(confirm), '请选择文件')
+    selectAll.props.onClick()
+    render.effects = []
+    render.refs = []
+    render.hookIndex = 0
+    nodes = walk(StewardCleanupDialog(props))
+    rows = nodes.filter((node) => hasClass(node, 'steward-fd-cleanup-row'))
+    assert.ok(rows.every((row) => row.props['aria-checked'] === 'true'), '全选按钮可一次勾选全部文件')
+    assert.match(text(nodes.find((node) => hasClass(node, 'steward-fd-cleanup-selected'))), /^已选 2 项/)
+    // 勾选“清理记录”后，删除文件时同时移除对应任务记录。
+    let removeRecordsToggle = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-removerecords'))
+    removeRecordsToggle.props.onClick()
+    render.effects = []
+    render.refs = []
+    render.hookIndex = 0
+    nodes = walk(StewardCleanupDialog(props))
+    removeRecordsToggle = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-removerecords'))
+    assert.equal(removeRecordsToggle.props['aria-checked'], 'true')
+    buttons = nodes.filter((node) => node.type === 'button')
+    confirm = buttons.find((node) => hasClass(node, 'is-ok'))
+    confirm.props.onClick()
+    assert.deepEqual(calls.confirm, { mode: 'files', ids: ['a', 'b'], removeRecords: true }, '勾选清理记录后，删除成功会一并删除任务记录')
+    // 取消全选后按钮禁用；只保留 b 再确认只提交 b。
+    rows[0].props.onClick({ stopPropagation() {} })
+    render.effects = []
+    render.refs = []
+    render.hookIndex = 0
+    nodes = walk(StewardCleanupDialog(props))
+    rows = nodes.filter((node) => hasClass(node, 'steward-fd-cleanup-row'))
+    rows[1].props.onClick({ stopPropagation() {} })
+    render.effects = []
+    render.refs = []
+    render.hookIndex = 0
+    nodes = walk(StewardCleanupDialog(props))
+    buttons = nodes.filter((node) => node.type === 'button')
+    confirm = buttons.find((node) => hasClass(node, 'is-ok'))
+    assert.equal(confirm.props.disabled, true)
+    assert.equal(text(confirm), '请选择文件')
+    const taskButton = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-task-btn'))
+    assert.ok(taskButton, '无任务候选时任务清理按钮仍显示但禁用')
+    assert.equal(taskButton.props.disabled, true)
+    assert.equal(text(taskButton), '任务清理')
+    assert.match(text(nodes.find((node) => hasClass(node, 'steward-fd-cleanup-selected'))), /^已选 0 项/)
   }
 })
 
@@ -260,19 +363,21 @@ test('弹窗支持 Esc 取消、遮罩取消、初始聚焦安全按钮、Tab �
   assert.equal(globalThis.document.activeElement, previousFocus, '关闭后焦点回到触发弹窗前的元素')
 })
 
-test('清理弹窗提供隔离区页签：可恢复条目并可触发清空确认', () => {
+test('清理弹窗提供回收站页签：只展示管家清理文件并可恢复、单删与一键清理', () => {
   const model = cleanupConfirmModel([
     { id: 'a', fileName: 'a.bin', cleanupSize: 1024, usageState: 'used' },
   ])
   let restored = 0
   let purged = 0
+  let deleted = 0
   let confirmed = 0
+  const recycleBin = [{ id: 'rb-1', fileName: 'old.bin', size: 2048, deletedAt: '2027-01-01T00:00:00.000Z', originalPath: 'D:/downloads/old.bin', recoverable: true, source: 'steward' }]
   const props = {
-    model, themeClass: 'steward-fd-dark',
-    quarantine: [{ id: 'dir-1/old.bin', fileName: 'old.bin', size: 2048, modifiedAt: '2027-01-01T00:00:00.000Z', originalPath: 'D:/downloads/old.bin', recoverable: true }],
+    model, themeClass: 'steward-fd-dark', recycleBin,
     onCancel() {}, onConfirm() { confirmed += 1 },
-    onQuarantineRestore(id) { restored += 1; assert.equal(id, 'dir-1/old.bin') },
-    onQuarantinePurge() { purged += 1 },
+    onRecycleRestore(id) { restored += 1; assert.equal(id, 'rb-1') },
+    onRecycleDelete(id) { deleted += 1; assert.equal(id, 'rb-1') },
+    onRecyclePurge() { purged += 1 },
   }
   render.effects = []
   render.refs = []
@@ -282,8 +387,8 @@ test('清理弹窗提供隔离区页签：可恢复条目并可触发清空确�
   let nodes = walk(tree)
   const tabs = nodes.filter((node) => hasClass(node, 'steward-fd-cleanup-tab'))
   assert.equal(tabs.length, 2)
-  assert.equal(text(tabs[0]), '可清理 (1)')
-  assert.equal(text(tabs[1]), '隔离区 (1)')
+  assert.equal(text(tabs[0]), '清理')
+  assert.equal(text(tabs[1]), '回收站 (1)')
   tabs[1].props.onClick()
 
   render.effects = []
@@ -291,15 +396,30 @@ test('清理弹窗提供隔离区页签：可恢复条目并可触发清空确�
   render.hookIndex = 0
   tree = StewardCleanupDialog(props)
   nodes = walk(tree)
-  assert.match(text(nodes.find((node) => node.props.id === 'steward-fd-cleanup-title')), /隔离区文件/)
+  assert.match(text(nodes.find((node) => node.props.id === 'steward-fd-cleanup-title')), /回收站/)
   const restore = nodes.find((node) => hasClass(node, 'steward-fd-quarantine-restore'))
-  assert.ok(restore, '隔离区页签展示恢复按钮')
+  assert.ok(restore, '回收站页签展示恢复按钮')
   restore.props.onClick({ stopPropagation() {} })
   assert.equal(restored, 1)
+  const remove = nodes.find((node) => hasClass(node, 'steward-fd-quarantine-delete'))
+  assert.ok(remove, '回收站每一行都提供彻底删除入口')
+  assert.equal(text(remove), '彻底删除')
+  remove.props.onClick({ stopPropagation() {} })
+  assert.equal(deleted, 1)
+  const singleModel = quarantineDeleteConfirmModel(recycleBin[0])
+  assert.equal(singleModel.kind, 'recycle-delete')
+  assert.equal(singleModel.actionLabel, '彻底删除')
+  assert.match(singleModel.statValue, /old\.bin.*2\.0 KB/)
   const danger = nodes.find((node) => hasClass(node, 'steward-fd-cleanup-btn') && hasClass(node, 'is-ok'))
-  assert.equal(text(danger), '清空隔离区（1 项）')
+  assert.equal(text(danger), '一键清理（1 项）')
   danger.props.onClick()
   assert.equal(purged, 1)
-  assert.equal(confirmed, 0, '隔离区页签确认不会误触文件清理回调')
-  assert.equal(cleanupConfirmModel([], { quarantineCount: 1 }).title, '清理与隔离区')
+  assert.equal(confirmed, 0, '回收站页签确认不会误触文件清理回调')
+  assert.equal(cleanupConfirmModel([], { recycleCount: 1 }).title, '清理')
+  assert.equal(
+    (testSource.match(/onRecycleDelete: requestDeleteRecycleEntry/g) || []).length,
+    (testSource.match(/onRecyclePurge: requestPurgeRecycle/g) || []).length,
+    '有任务和无任务两个渲染分支都必须绑定回收站彻底删除回调'
+  )
+  assert.equal((testSource.match(/onRecycleDelete: requestDeleteRecycleEntry/g) || []).length, 2, '两个渲染分支各绑定一次')
 })

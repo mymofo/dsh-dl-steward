@@ -63,8 +63,13 @@ test('plugin install bridge: only its own cache is authorized outside user allow
   }
 
   let originalInstalledSpec = ''
+  let installedBytes = null
   const pluginManager = {
-    async installBundle(spec) { originalInstalledSpec = spec; return { ok: true } },
+    async installBundle(spec) {
+      originalInstalledSpec = spec
+      installedBytes = await fsp.readFile(spec)
+      return { ok: true }
+    },
   }
   const bridge = wrapPluginManager(pluginManager, manager, { cacheDir, registryBridge: false })
   t.after(() => bridge.dispose())
@@ -75,7 +80,10 @@ test('plugin install bridge: only its own cache is authorized outside user allow
   assert.notEqual(path.basename(expected), 'dsh-github-desk-0.2.1.tgz', 'cache names are content-addressed keys')
   assert.equal(originalInstalledSpec, expected)
   assert.equal(result.stewardTakeover.localPath, expected)
-  assert.deepEqual(fs.readFileSync(expected), payload)
+  assert.deepEqual(installedBytes, payload, 'installer reads the verified cache tarball')
+  assert.equal(await fsp.readFile(expected).then(() => true, (error) => error.code), 'ENOENT',
+    'cache tarball is auto-deleted after the install completes')
+  assert.equal(manager.list().length, 0, 'plugin_manager task record is auto-cleaned')
 
   // Publishing this one internal root must not widen user settings or allow
   // sibling/unrelated destination directories.
@@ -118,7 +126,14 @@ test('plugin install bridge: resolves a junctioned ~/.dsh cache before submittin
     await fsp.rm(base, { recursive: true, force: true })
   })
   let installedSpec = ''
-  const pluginManager = { async installBundle(spec) { installedSpec = spec; return { ok: true } } }
+  let installedBytes = null
+  const pluginManager = {
+    async installBundle(spec) {
+      installedSpec = spec
+      installedBytes = await fsp.readFile(spec)
+      return { ok: true }
+    },
+  }
   const bridge = wrapPluginManager(pluginManager, manager, { cacheDir, registryBridge: false })
   t.after(() => bridge.dispose())
   const integrity = 'sha512-' + crypto.createHash('sha512').update(payload).digest('base64')
@@ -126,10 +141,10 @@ test('plugin install bridge: resolves a junctioned ~/.dsh cache before submittin
   const installed = result.stewardTakeover.localPath
   assert.equal(path.dirname(installed), realCacheDir)
   assert.equal(installedSpec, installed)
-  assert.deepEqual(await fsp.readFile(installed), payload)
-  const task = manager.list()[0]
-  assert.equal(task.folder, realCacheDir)
-  assert.equal(task.filePath, installed)
+  assert.deepEqual(installedBytes, payload)
+  assert.equal(await fsp.readFile(installed).then(() => true, (error) => error.code), 'ENOENT',
+    'junction-resolved cache tarball is auto-deleted after install')
+  assert.equal(manager.list().length, 0, 'plugin_manager task record is auto-cleaned')
 })
 
 test('plugin download broker: resolves a junctioned authorized cache root before checking the target', async (t) => {

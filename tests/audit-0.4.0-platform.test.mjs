@@ -251,7 +251,12 @@ async function installFixture({ integrityAlgorithm, tamper }) {
     res.writeHead(404); res.end()
   })
   const installed = []
-  class FakePluginManager { async installBundle(spec, options) { installed.push({ spec, options }); return { ok: true, installedFrom: spec } } }
+  class FakePluginManager {
+    async installBundle(spec, options) {
+      installed.push({ spec, options, payload: fs.readFileSync(spec) })
+      return { ok: true, installedFrom: spec }
+    }
+  }
   const pm = new FakePluginManager()
   const fetchJson = async (url) => ({
     name: 'pkg', 'dist-tags': { latest: '1.2.3' },
@@ -269,10 +274,11 @@ test('SEC-05: sha512 registry integrity is bound and verified locally before ins
     assert.equal(fixture.installed.length, 1)
     const localPath = fixture.installed[0].spec
     assert.equal(result.stewardTakeover.localPath, localPath)
-    assert.ok(fs.existsSync(localPath))
-    assert.deepEqual(fs.readFileSync(localPath), fixture.payload)
+    assert.deepEqual(fixture.installed[0].payload, fixture.payload)
     assert.notEqual(path.basename(localPath), 'pkg-1.2.3.tgz', 'cache file must not be the bare basename')
     assert.ok(path.basename(localPath).length <= 180)
+    assert.equal(fs.existsSync(localPath), false, 'verified tarball is auto-deleted after the install completes')
+    assert.equal(fixture.manager.list().length, 0, 'plugin_manager task record is auto-cleaned')
   } finally {
     fixture.scope.dispose()
     await fixture.server.close()

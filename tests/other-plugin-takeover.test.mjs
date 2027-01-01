@@ -48,7 +48,7 @@ test('other plugin install path: npm spec through a wrapped pluginManager is dow
   const originalCalls = []
   const pluginManager = {
     async installBundle(spec, options) {
-      originalCalls.push({ spec, options })
+      originalCalls.push({ spec, options, payload: await fsp.readFile(spec) })
       return { ok: true }
     },
   }
@@ -83,13 +83,25 @@ test('other plugin install path: npm spec through a wrapped pluginManager is dow
   assert.equal(metadataUrl, 'https://registry.npmjs.org/tiny-steward-probe')
   assert.equal(originalCalls.length, 1)
   assert.equal(originalCalls[0].spec, expected, 'original installer must receive the Steward-cached local tarball')
-  assert.deepEqual(await fsp.readFile(expected), payload)
+  assert.deepEqual(originalCalls[0].payload, payload, 'installer must read the verified bytes before cleanup')
   assert.equal(result.ok, true)
   assert.equal(result.stewardTakeover.version, '1.2.3')
   assert.equal(result.stewardTakeover.localPath, expected)
   assert.equal(result.stewardTakeover.original, 'tiny-steward-probe@1.2.3')
-  assert.equal(manager.list().length, 1)
-  assert.equal(manager.list()[0].status, 'completed')
+  assert.equal(await fsp.readFile(expected).then(() => true, (error) => error.code), 'ENOENT',
+    'plugin cache tarball must be auto-deleted after the install task completes')
+  assert.equal(manager.list().length, 0, 'plugin_manager task record must be auto-cleaned after extraction')
+
+  // A pre-existing content-addressed cache hit creates no new task, but the
+  // leftover cache tarball must still be removed after the install completes.
+  await fsp.writeFile(expected, payload)
+  const reused = await pluginManager.installBundle('tiny-steward-probe@1.2.3', { requestId: 'other-plugin-reuse' })
+  assert.equal(reused.stewardTakeover.localPath, expected)
+  assert.equal(originalCalls.length, 2)
+  assert.deepEqual(originalCalls[1].payload, payload)
+  assert.equal(await fsp.readFile(expected).then(() => true, (error) => error.code), 'ENOENT',
+    'reused plugin cache tarball must be auto-deleted after install')
+  assert.equal(manager.list().length, 0)
 
   bridge.dispose()
   assert.equal(pluginManager.installBundle, original, 'dispose must restore the original manager method')
