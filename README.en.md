@@ -40,6 +40,21 @@ dsh plugin --profile desktop add dsh-dl-steward@0.5.3
 
 Restart DSH once if the entry does not appear after first install or upgrade. For development, link a clone with `dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward`.
 
+### Recovering after a failed update from 0.5.0–0.5.2
+
+`0.5.0`–`0.5.2` are deprecated on npm: if an in-market self-update fails midway, those versions can leave an install bridge attached to the stopped download service. Later installs then fail with `[下载管家接管插件下载失败] 下载服务已停止` and the plugin may temporarily disappear. New installs of `0.5.3` are unaffected; affected users can recover once with these steps:
+
+1. Fully quit DSH from the tray and confirm no `DeepSeek Harness` process remains.
+2. Back up and clear the interrupted-update record at `%USERPROFILE%\.dsh\profiles\desktop\.dsh-market\pending-updates.json` (otherwise DSH tries to reinstall `0.5.0` on startup):
+
+   ```powershell
+   $pending = "$env:USERPROFILE\.dsh\profiles\desktop\.dsh-market\pending-updates.json"
+   Copy-Item -LiteralPath $pending -Destination "$pending.bak" -Force
+   Set-Content -LiteralPath $pending -Value '{"version":1,"operations":[]}' -Encoding utf8
+   ```
+
+3. Reopen DSH and install `dsh-dl-steward` `0.5.3` from the plugin marketplace, or quit DSH and install it with `dsh plugin --profile desktop add dsh-dl-steward@0.5.3`. Later marketplace updates work normally; no repeat of this procedure is needed.
+
 ## Usage
 
 Give the agent a download link in chat, or ask it to call `steward_download` directly:

@@ -40,6 +40,21 @@ dsh plugin --profile desktop add dsh-dl-steward@0.5.3
 
 首次安装或升级后若未出现入口，重启一次 DSH。开发时可在源码目录执行 `dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward` 本地挂载。
 
+### 旧版本更新失败后的恢复（0.5.0–0.5.2）
+
+`0.5.0`–`0.5.2` 已在 npm 标记弃用：这些版本从插件市场自更新时若中途失败，可能残留绑定旧下载服务的安装桥接，使后续安装报 `[下载管家接管插件下载失败] 下载服务已停止`、插件暂时缺失。新安装用户直接安装 `0.5.3` 不受影响；遇到该问题的旧版本用户按以下步骤一次性恢复：
+
+1. 从托盘彻底退出 DSH，确认没有残留的 `DeepSeek Harness` 进程。
+2. 备份并清空中断更新记录（文件路径为 `%USERPROFILE%\.dsh\profiles\desktop\.dsh-market\pending-updates.json`，避免启动时自动装回旧版 `0.5.0`）：
+
+   ```powershell
+   $pending = "$env:USERPROFILE\.dsh\profiles\desktop\.dsh-market\pending-updates.json"
+   Copy-Item -LiteralPath $pending -Destination "$pending.bak" -Force
+   Set-Content -LiteralPath $pending -Value '{"version":1,"operations":[]}' -Encoding utf8
+   ```
+
+3. 重新打开 DSH，在插件市场安装 `dsh-dl-steward` `0.5.3`；或先退出 DSH，用上面的 `dsh plugin --profile desktop add dsh-dl-steward@0.5.3` 命令安装。装好后后续市场更新即恢复正常，无需重复操作。
+
 ## 使用
 
 在对话里直接给下载链接即可；需要更精细的控制时，让 Agent 调用：

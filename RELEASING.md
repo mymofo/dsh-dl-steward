@@ -11,7 +11,7 @@
 | npm | `dsh-dl-steward@0.5.3`，registry `https://registry.npmjs.org/`，`access: public`，npm `latest`；48 个文件，1,822,599 字节解包大小，SHA-512 integrity `sha512-z4cqSVf98xsgNeHZrOWgBjp2xt1N3l2p26IUELhiAg+Q1f9AATnxpCYeC40Az0I4S5ovRFqwMbkcddYCv60F2Q==`，SHA-1 shasum `e385cdc3b88ec77dd12c1eff3d6aa30258952eaf`，SHA-256 `c1b3c80483b0ea2e119bcf1c605502ea8101337eb582e3db15d94231e68faaa7` |
 | GitHub Release | [`v0.5.3`](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.5.3) 已发布并设为 Latest（Release ID `507647973`）；正文取自仓库 `CHANGELOG.md` 的 `0.5.3` 节并与之一致 |
 | 本地验收 | 全量 Node 回归 **377 项：376 通过、1 项环境性跳过、0 失败**；npm tarball 解包后 `package.json`、`client.js`、`index.js`、`lib/downloader.js`、`lib/plugin-manager-bridge.js`、中英文 README 与 `CHANGELOG.md` 均与仓库发布提交一致；本机 DSH 因旧桥接故障暂缺插件，需一次性恢复安装 0.5.3 |
-| 插件市场 | 此前收录申请未在本轮重复提交；未核实市场上架状态，不把申请当作已收录 |
+| 插件市场 | 此前收录申请未在本轮重复提交；未核实市场上架状态，不把申请当作已收录。npm 已将 `0.5.0`–`0.5.2` 标记 deprecated，提示旧版本更新失败后直接安装 `0.5.3` 并按 README 恢复步骤清理 pending-updates |
 
 ## 0.5.2 发布快照（2027-01-01）
 
