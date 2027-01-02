@@ -2,15 +2,16 @@
 
 面向维护者。`dsh-dl-steward` 有三个对外交付面：GitHub 源码、npm 包、DSH 插件市场条目。每次发布要保证三处的版本、能力说明与 `CHANGELOG.md` 一致。
 
-## 0.5.4 本地验收（2027-01-03，待发布）
+## 0.5.4 发布快照（2027-01-03）
 
 | 位置 | 版本 / 状态 |
 | --- | --- |
-| 源码 | `0.5.4`（本地工作区改动，按用户要求**暂未提交、推送、打 tag 或上传**）；修复手动继续先全线路测速清零高进度、续传探针直接截断旧分片；无摘要换线保留旧分片并记录通知；线路冷却/源健康/完整性详情仅在 DSH `steward_tasks get` 查询与按需复制诊断中提供，任务界面不渲染；`sizeVerified`/恢复跳选线标志持久化；尾段对冲内部让出不记源健康失败；新增完整性状态与 `latest` 可变资产标注 |
-| GitHub `main` / Release | 未推送、未创建 `v0.5.4` 标签或 Release；远端仍为 `0.5.3` 发布快照 |
-| npm | 未发布；远端仍为 `dsh-dl-steward@0.5.3`，待用户确认后再执行发布流程 |
-| 本地验收 | 全量 Node 回归 **387 项：386 通过、1 项环境性跳过、0 失败**；`package.json`、`CHANGELOG.md`、中英文 README 已同步至 `0.5.4`；0.5.4 回归覆盖手动继续、探针封存、无摘要换线、完整性/`latest`、重启持久化、DSH 摘要文案、源健康误记与任务界面不展示详情 |
-| 插件市场 | 本轮未提交收录或更新请求；当前为本地交付，等待验收 |
+| 源码 | `0.5.4`，发布提交 `7c0b681a9d7567bc96ce153ea7d7c3e2781de819`，默认分支 `main`；修复手动继续先全线路测速清零高进度、续传探针直接截断旧分片；无摘要换线保留旧分片并记录通知；线路冷却/源健康/完整性详情仅在 DSH `steward_tasks get` 查询与按需复制诊断中提供，任务界面不渲染；`sizeVerified`/恢复跳选线标志持久化，旧版多连接完成任务按完整分片兼容推断；尾段对冲内部让出不记源健康失败；新增完整性状态与 `latest` 可变资产标注；中英文 README、`CHANGELOG.md` 与 Release 正文加入对 B 站 UP 主 [赤枭_](https://space.bilibili.com/3546732648466499) 实测反馈的致谢 |
+| GitHub `main` | 发布提交 `7c0b681a9d7567bc96ce153ea7d7c3e2781de819`；标签 `v0.5.4`（标签对象 `5732d92a880e239aff2505c83f828241893bd30c`）指向该提交 |
+| npm | `dsh-dl-steward@0.5.4`，registry `https://registry.npmjs.org/`，`access: public`，npm `latest`；48 个文件，tarball 972,029 字节，解包大小 1,854,044 字节，SHA-512 integrity `sha512-s09EZwTrXMUpUPXWzyYe1YzB9VI7vov/Jvz9FmvGvrUMCV6Zx8kOdkXbce2SZwop3ab/00FP6YGudpcZA3QO9Q==`，SHA-1 shasum `d07b5fd5cb05b8f7cd4cecb3f1e043136a917903`，SHA-256 `c6b85516fcb7f5a5e6c33d6299a9b24b042258e0f39708af176f35f5985222ef` |
+| GitHub Release | [`v0.5.4`](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.5.4) 已发布并设为 Latest（Release ID `507907687`）；正文取自仓库 `CHANGELOG.md` 的 `0.5.4` 节并与之一致，含致谢内容 |
+| 本地验收 | 全量 Node 回归 **387 项：386 通过、1 项环境性跳过、0 失败**；发布包解包核对 `package.json` 版本 `0.5.4`、中英文 README/CHANGELOG 致谢内容与任务界面已移除详情块，远端 tarball 的 SHA-256/SHA-1 与本地发布包一致；本机 DSH 已同步 `0.5.4` |
+| 插件市场 | 本轮未重复提交收录申请；市场目录由第三方 `awesome-dsh-plugin` 每日刷新，未核实上架状态，不把申请当作已收录 |
 
 ## 0.5.3 发布快照（2027-01-02）
 
