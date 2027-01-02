@@ -53,7 +53,7 @@ Restart DSH once if the entry does not appear after first install or upgrade. Fo
    Set-Content -LiteralPath $pending -Value '{"version":1,"operations":[]}' -Encoding utf8
    ```
 
-3. Reopen DSH and install `dsh-dl-steward` `0.5.3` from the plugin marketplace, or quit DSH and install it with `dsh plugin --profile desktop add dsh-dl-steward@0.5.3`. Later marketplace updates work normally; no repeat of this procedure is needed.
+3. Reopen DSH and install `dsh-dl-steward` `0.5.3` from the plugin marketplace, or quit DSH and install it with `dsh plugin --profile desktop add dsh-dl-steward@0.5.3`. The marketplace catalog is the third-party `awesome-dsh-plugin` index, refreshed daily: if the card still shows the old `0.5.2` right after a release, do not install from that card; wait for the next catalog refresh or use the explicit `0.5.3` CLI command instead. Later marketplace updates work normally; no repeat of this procedure is needed.
 
 ## Usage
 

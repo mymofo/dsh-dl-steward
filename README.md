@@ -53,7 +53,7 @@ dsh plugin --profile desktop add dsh-dl-steward@0.5.3
    Set-Content -LiteralPath $pending -Value '{"version":1,"operations":[]}' -Encoding utf8
    ```
 
-3. 重新打开 DSH，在插件市场安装 `dsh-dl-steward` `0.5.3`；或先退出 DSH，用上面的 `dsh plugin --profile desktop add dsh-dl-steward@0.5.3` 命令安装。装好后后续市场更新即恢复正常，无需重复操作。
+3. 重新打开 DSH，在插件市场安装 `dsh-dl-steward` `0.5.3`；或先退出 DSH，用上面的 `dsh plugin --profile desktop add dsh-dl-steward@0.5.3` 命令安装。插件市场目录由第三方 `awesome-dsh-plugin` 每日刷新，发布后若卡片暂仍显示旧版本 `0.5.2`，请不要从该卡片安装，可等次日目录刷新后再装或用命令行指定 `0.5.3`。装好后后续市场更新即恢复正常，无需重复操作。
 
 ## 使用
 
