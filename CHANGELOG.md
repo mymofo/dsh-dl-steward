@@ -2,6 +2,14 @@
 
 All notable changes to `dsh-dl-steward`. This file is kept concise; older detailed notes are available in the repository history.
 
+## 0.5.3 — 2027-01-02
+
+### Fixed
+- **插件市场自更新后安装失败**：修复插件自更新或卸载过程中，插件管理器桥接残留并绑定已释放下载服务的问题；桥接发现下载服务已停止（或已释放）时自动恢复 DSH 宿主原始安装器，并把后续安装请求直接交给宿主处理，不再抛出 `[下载管家接管插件下载失败] 下载服务已停止`；下载准备过程中服务被释放时同样回退宿主安装器。补充两条桥接自愈回归，覆盖残留包装与中途释放场景。
+
+### Verification
+- 全量 Node 回归 **377 项：376 通过、1 项环境性跳过、0 失败**。
+
 ## 0.5.2 — 2027-01-01
 
 ### Added

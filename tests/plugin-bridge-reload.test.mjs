@@ -79,8 +79,7 @@ test('plugin hot reload rebinds installBundle to the new manager and never resto
   assert.equal(pm.installBundle, original, 'cleanup of the current scope restores the original installer')
 })
 
-test('plugin bridge recovers the prototype installer from a legacy wrapper without an unbound handle', async (t) => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-bridge-legacy-'))
+test('plugin bridge recovers the prototype installer from a legacy wrapper without an unbound handle', async (t) => {  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-bridge-legacy-'))
   t.after(() => fs.rmSync(base, { recursive: true, force: true }))
   const cache = path.join(base, 'cache')
   fs.mkdirSync(cache, { recursive: true })
@@ -106,6 +105,57 @@ test('plugin bridge recovers the prototype installer from a legacy wrapper witho
   assert.equal(result.ok, true)
   assert.equal(pm.installed[0].spec, cached)
   assert.equal(used[0].manager, 'fresh-scope')
+  scope.dispose()
+  assert.equal(pm.installBundle, original)
+})
+
+test('plugin bridge self-heals when a failed self-update left it attached to a disposed download manager', async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-bridge-stale-'))
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const cache = path.join(base, 'cache')
+  fs.mkdirSync(cache, { recursive: true })
+  const pm = new FakePluginManager()
+  const original = pm.installBundle
+  const used = []
+  const manager = { name: 'unloaded-scope', disposed: false }
+  const scope = wrapPluginManager(pm, manager, installOptions(manager, cache, used))
+  assert.equal(scope.wrapped, true)
+  const staleWrapper = pm.installBundle
+
+  // Simulate the plugin being removed/unloaded while pluginManager keeps the
+  // old wrapper; the bridge cleanup did not get a chance to restore it.
+  manager.disposed = true
+  pm.installBundle = staleWrapper
+  const result = await pm.installBundle('demo@1.2.3', { requestId: 'market-install-after-failed-update' })
+  assert.equal(result.ok, true)
+  assert.equal(result.installedFrom, 'demo@1.2.3', 'must delegate the original spec to the host installer')
+  assert.equal(pm.installBundle, original, 'stale wrapper must unwrap itself')
+  assert.deepEqual(used, [], 'disposed steward must not intercept downloads')
+  assert.equal(pm.installed.length, 1)
+  scope.dispose()
+  assert.equal(pm.installBundle, original)
+})
+
+test('plugin bridge falls back to the host installer if the download manager is disposed mid-prepare', async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'steward-bridge-race-'))
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const cache = path.join(base, 'cache')
+  fs.mkdirSync(cache, { recursive: true })
+  const pm = new FakePluginManager()
+  const original = pm.installBundle
+  const used = []
+  const manager = { name: 'unloading-scope', disposed: false }
+  const opts = installOptions(manager, cache, used)
+  opts.download = async () => {
+    manager.disposed = true
+    throw new Error('下载服务已停止')
+  }
+  const scope = wrapPluginManager(pm, manager, opts)
+  const result = await pm.installBundle('demo@1.2.3')
+  assert.equal(result.ok, true)
+  assert.equal(result.installedFrom, 'demo@1.2.3')
+  assert.equal(pm.installBundle, original)
+  assert.equal(pm.installed.length, 1)
   scope.dispose()
   assert.equal(pm.installBundle, original)
 })
