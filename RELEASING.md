@@ -2,6 +2,17 @@
 
 面向维护者。`dsh-dl-steward` 有三个对外交付面：GitHub 源码、npm 包、DSH 插件市场条目。每次发布要保证三处的版本、能力说明与 `CHANGELOG.md` 一致。
 
+## 0.5.3 发布快照（2027-01-02）
+
+| 位置 | 版本 / 状态 |
+| --- | --- |
+| 源码 | `0.5.3`，发布提交 `d7ef3f493051769745cbb4f52e59e29f89db7c14`，默认分支 `main`；修复插件自更新/卸载后桥接仍绑定已停止下载服务的问题，失效桥接自动恢复宿主安装器并交还后续安装请求，准备阶段失效同样回退 |
+| GitHub `main` | 发布提交 `d7ef3f493051769745cbb4f52e59e29f89db7c14`；标签 `v0.5.3`（标签对象 `a6a7135704cd52efcb639b2ac85b9788c87cfb28`）指向该提交 |
+| npm | `dsh-dl-steward@0.5.3`，registry `https://registry.npmjs.org/`，`access: public`，npm `latest`；48 个文件，1,822,599 字节解包大小，SHA-512 integrity `sha512-z4cqSVf98xsgNeHZrOWgBjp2xt1N3l2p26IUELhiAg+Q1f9AATnxpCYeC40Az0I4S5ovRFqwMbkcddYCv60F2Q==`，SHA-1 shasum `e385cdc3b88ec77dd12c1eff3d6aa30258952eaf`，SHA-256 `c1b3c80483b0ea2e119bcf1c605502ea8101337eb582e3db15d94231e68faaa7` |
+| GitHub Release | [`v0.5.3`](https://github.com/mymofo/dsh-dl-steward/releases/tag/v0.5.3) 已发布并设为 Latest（Release ID `507647973`）；正文取自仓库 `CHANGELOG.md` 的 `0.5.3` 节并与之一致 |
+| 本地验收 | 全量 Node 回归 **377 项：376 通过、1 项环境性跳过、0 失败**；npm tarball 解包后 `package.json`、`client.js`、`index.js`、`lib/downloader.js`、`lib/plugin-manager-bridge.js`、中英文 README 与 `CHANGELOG.md` 均与仓库发布提交一致；本机 DSH 因旧桥接故障暂缺插件，需一次性恢复安装 0.5.3 |
+| 插件市场 | 此前收录申请未在本轮重复提交；未核实市场上架状态，不把申请当作已收录 |
+
 ## 0.5.2 发布快照（2027-01-01）
 
 | 位置 | 版本 / 状态 |
