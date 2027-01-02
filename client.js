@@ -1611,13 +1611,68 @@ window.__ModuleLoader__.load({
       }, [])
       return mode === 'dark'
     }
+    function redactDiagText(value) {
+      return String(value == null ? '' : value)
+        .replace(/https?:\/\/[^\s"'<>]+/gi, '<redacted>')
+        .replace(/([?&](?:token|sig|sign|signature|expires|policy|key-pair-id|x-amz-[^=&\s]+|authorization)=)[^&\s]*/gi, '$1<redacted>')
+        .replace(/\b(Bearer)\s+[A-Za-z0-9._~+\/-]+=*/gi, '$1 <redacted>')
+    }
     function buildTaskDiagnostics(task) {
       var d = task.diagnostics || {}
+      var safeHealth = {}
+      if (task.sourceHealth && typeof task.sourceHealth === 'object') {
+        Object.keys(task.sourceHealth).forEach(function (host) {
+          var h = task.sourceHealth[host] || {}
+          safeHealth[host] = {
+            successes: Number(h.successes) || 0, failures: Number(h.failures) || 0,
+            openUntil: Number(h.openUntil) || 0, updatedAt: Number(h.updatedAt) || 0,
+            lastError: redactDiagText(h.lastError || '').slice(0, 200),
+          }
+        })
+      }
+      var safeReport = null
+      if (d.routeReport && typeof d.routeReport === 'object') {
+        safeReport = {
+          state: d.routeReport.state || '', selectedHost: d.routeReport.selectedHost || '', selectedRole: d.routeReport.selectedRole || '',
+          reason: redactDiagText(d.routeReport.reason || '').slice(0, 120), startedAt: d.routeReport.startedAt || null, finishedAt: d.routeReport.finishedAt || null,
+          routes: (Array.isArray(d.routeReport.routes) ? d.routeReport.routes : []).map(function (r) {
+            return {
+              host: r.host || '', role: r.role || '', state: r.state || '', attempts: Number(r.attempts) || 0, strikes: Number(r.strikes) || 0,
+              bytesReceived: Number(r.bytesReceived) || 0, errorCode: r.errorCode || '', error: redactDiagText(r.error || '').slice(0, 200),
+              lastAttemptAt: r.lastAttemptAt || null, lastProgressAt: r.lastProgressAt || null,
+            }
+          }),
+        }
+      }
+      var safeSelection = null
+      if (d.routeSelection && typeof d.routeSelection === 'object') {
+        safeSelection = {
+          state: d.routeSelection.state || '', reason: redactDiagText(d.routeSelection.reason || '').slice(0, 120),
+          selectedHost: d.routeSelection.selectedHost || '', selectedRole: d.routeSelection.selectedRole || '',
+          selectedBytesPerSec: Number(d.routeSelection.selectedBytesPerSec) || 0,
+          candidates: (Array.isArray(d.routeSelection.candidates) ? d.routeSelection.candidates : []).slice(0, 24).map(function (c) {
+            return { host: c.host || '', role: c.role || '', reachable: c.reachable === true, bytesPerSec: Number(c.bytesPerSec) || 0, errorCode: c.errorCode || '' }
+          }),
+        }
+      }
+      var safeRestart = null
+      if (d.crossSourceRestart && typeof d.crossSourceRestart === 'object') {
+        var n = d.crossSourceRestart
+        safeRestart = {
+          at: Number(n.at) || 0, fromHost: n.fromHost || '', toHost: n.toHost || '', fromBytes: Number(n.fromBytes) || 0,
+          fromSize: n.fromSize == null ? null : Number(n.fromSize), fromPct: n.fromPct == null ? null : Number(n.fromPct),
+          preservedBytes: Number(n.preservedBytes) || 0, preservedRouteHost: n.preservedRouteHost || '', highProgress: n.highProgress === true,
+          reason: n.reason || '',
+        }
+      }
       var safe = {
         schema: 'dsh-dl-steward-task-diagnostics/v1',
         id: task.id, fileName: task.fileName || '', status: task.status || '', received: task.received || 0, size: task.size || null,
-        verified: task.verified === true, origin: task.origin || null,
-        errorCode: task.errorCode || null, error: task.error ? String(task.error).replace(/([?&](?:token|sig|sign|signature|expires|policy|key-pair-id|x-amz-[^=&\s]+)=)[^&\s]*/gi, '$1<redacted>') : null,
+        verified: task.verified === true, sizeVerified: task.sizeVerified === true, integrityState: task.integrityState || '', digestSource: task.digestSource || '', mutableAsset: task.mutableAsset === true,
+        parkedLaneCount: Number(task.parkedLaneCount) || 0, bestParkedReceived: Number(task.bestParkedReceived) || 0, bestParkedRouteHost: task.bestParkedRouteHost || '',
+        origin: task.origin || null,
+        errorCode: task.errorCode || null, error: task.error ? redactDiagText(task.error).slice(0, 500) : null,
+        sourceHealth: safeHealth,
         diagnostics: {
           stage: d.stage || '', transportMode: d.transportMode || '', sourceIndex: d.sourceIndex || 0,
           rangeSupported: d.rangeSupported, rangeProbeStatus: d.rangeProbeStatus || 0, routeHost: d.routeHost || '',
@@ -1629,6 +1684,13 @@ window.__ModuleLoader__.load({
           signedUrlRefreshes: d.signedUrlRefreshes || 0, lastSignedUrlRefreshStatus: d.lastSignedUrlRefreshStatus || 0,
           signedUrlRefreshesRemaining: d.signedUrlRefreshesRemaining == null ? null : d.signedUrlRefreshesRemaining,
           retryAfterUntil: d.retryAfterUntil || 0, averageSpeedBps: d.averageSpeedBps || 0,
+          resumeResetReason: d.resumeResetReason || null, resumeResetPreservedBytes: Number(d.resumeResetPreservedBytes) || 0,
+          resumeResetPreservedLaneCount: Number(d.resumeResetPreservedLaneCount) || 0,
+          routeSelectionSkippedForResume: d.routeSelectionSkippedForResume === true,
+          crossSourceResume: d.crossSourceResume === true, crossSourceResumeProof: d.crossSourceResumeProof || '',
+          lastRouteRetryReason: d.lastRouteRetryReason || '', lastRouteRetryDelayMs: Number(d.lastRouteRetryDelayMs) || 0,
+          lastRouteRetryReceived: Number(d.lastRouteRetryReceived) || 0,
+          routeSelection: safeSelection, routeReport: safeReport, crossSourceRestart: safeRestart,
         },
       }
       return JSON.stringify(safe, null, 2)

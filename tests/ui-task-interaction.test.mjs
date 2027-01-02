@@ -156,6 +156,42 @@ test('点击任务行任意位置即可展开和收起详情；按钮阻止冒�
   assert.equal(state.moreOpen, true)
 })
 
+test('0.5.4: 线路健康、换线通知与完整性详情不在任务界面渲染，且不改变操作按钮顺序', () => {
+  state.moreOpen = true
+  const now = Date.now()
+  const task = {
+    ...completedTask,
+    status: 'completed',
+    verified: false,
+    integrityState: 'size_only',
+    sizeVerified: true,
+    mutableAsset: true,
+    parkedLaneCount: 1,
+    bestParkedReceived: 180,
+    bestParkedRouteHost: 'gh-proxy.org',
+    sourceHealth: {
+      'gh-proxy.org': { successes: 31, failures: 2, openUntil: now + 20000, lastError: 'STREAM_STALL' },
+      'gh-proxy.com': { successes: 1, failures: 0, openUntil: 0 },
+    },
+    nextRetryAt: now + 3200,
+    diagnostics: {
+      routeHost: 'gh-proxy.org', nextRetryAt: now + 3200,
+      crossSourceRestart: { fromHost: 'gh-proxy.org', toHost: 'gh-proxy.com', fromPct: 90, preservedBytes: 180, highProgress: true },
+    },
+  }
+  const tree = TaskRow(taskProps({ task }))
+  const nodes = walk(tree)
+  assert.equal(nodes.some((node) => hasClass(node, 'steward-fd-route-info')), false, '线路与完整性详情只在 DSH 查询时提供，不在任务界面渲染')
+  const visible = text(tree)
+  assert.doesNotMatch(visible, /已自动换线|原线路进度|冷却至|待重试：约|源健康|仅校验大小|未校验完整性|latest 可变资产/)
+  const row = nodes.find((node) => hasClass(node, 'steward-fd-row'))
+  assert.doesNotMatch(String(row.props.title || ''), /已自动换线|冷却至|源健康|仅校验大小|latest 可变资产/)
+  const panel = nodes.find((node) => hasClass(node, 'steward-fd-more'))
+  const labels = walk(panel).filter((node) => node.type === 'button').map(text)
+  assert.deepEqual(labels, ['换源', '取消', '打开', '文件夹', '标记已使用', '复制链接', '复制文件名', '移除记录'])
+  state.moreOpen = false
+})
+
 test('没有进行中或待处理任务时不渲染顶部空进度轨；有任务分段时才渲染', () => {
   const finished = [
     { ...completedTask, id: 'done-1', status: 'completed' },

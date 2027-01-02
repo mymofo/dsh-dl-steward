@@ -2,6 +2,30 @@
 
 All notable changes to `dsh-dl-steward`. This file is kept concise; older detailed notes are available in the repository history.
 
+## 0.5.4 — 2027-01-03
+
+### Fixed
+- **手动继续不再先全线路测速清空高进度**：暂停恢复或失败后点击“继续”，只要仍有可续传分片，就直接复验原线路的 Range/校验器并沿原分片续传；仅当原线路确实不可用或任务已无可用字节时，才重新走线路选择/切换。原线路不可用时自动换线，旧线路进度保留并记录可见通知。
+- **续传探针不再直接截断旧分片**：同线路续传探针返回 200 全量、416 拒绝、总大小变化或 ETag/Last-Modified 变化时，先把旧分片封存为同线路待续分片并切到新分片，再重新下载；默认最多保留 2 条封存分片，旧分片重启恢复白名单支持轮换分片路径。
+- **高进度无摘要换线记录**：无强摘要（调用方 SHA-256/SHA-512 或来源摘要）时跨线路仍禁止拼接字节，自动换线后新线路从 0 开始；现在会保留旧线路分片并记录换线通知，可通过 DSH 的 `steward_tasks get` 查询“已自动换线、原进度 X% 已保留、当前从头下载、提供强摘要后可跨线续传”。有强摘要时保持跨线续传。
+- **持久化与源健康修正**：`sizeVerified` 与恢复跳选线标志随任务状态持久化，重启后 `size_only` 不再退化为 `unverified`，取消/重启后仍能查到最后一次手动继续是否跳过选线；对旧版落盘的多连接完成任务按完整分片覆盖情况兼容推断 `sizeVerified`；尾段对冲获胜等内部连接让出不再计入 `sourceHealth` 失败。
+
+### Added
+- **DSH 查询详情可观测（任务界面不展示）**：线路冷却、源健康、待重试倒计时、换线通知、已保留旧线路进度和完整性状态只在 DSH 的 `steward_tasks get` 文本摘要/结构化字段中提供，任务行与展开区保持简洁不渲染这些信息；`get` 摘要新增 `sizeVerified`、`routeSelectionSkippedForResume` 与更明确的完整性原因（“源未提供长度与摘要，未校验完整性”）。
+- **诊断复制补全并继续脱敏**：复制诊断新增 `sourceHealth`、`routeReport`、`routeSelection`、`crossSourceRestart`、`resumeResetReason`/`resumeResetPreservedBytes`、`routeSelectionSkippedForResume`、`sizeVerified`、停放线路摘要和完整性字段；错误文本中的 URL 与令牌继续脱敏，不导出未列入白名单的内部字段、本地路径或敏感参数。
+- **完整性状态与 `latest` 标注**：快照新增 `integrityState`（`verified` / `pending` / `size_only` / `unverified`）、`digestSource`、`mutableAsset`、`parkedLaneCount`、`bestParkedReceived`、`bestParkedRouteHost`；DSH 查询详情区分有声明大小校验的“仅校验大小，未校验内容”与无长度无摘要的“源未提供长度与摘要，未校验完整性”，`releases/download/latest/` 资产标注“latest 可变资产：换线默认不可续传”。GitHub `digest` 依赖官方 API 直连，获取失败退化为无摘要，建议 `latest` 调用方显式传 `sha256`。
+
+### Changed
+- 跨线续传文案统一为“强摘要（调用方或来源提供）”；线路健康、完整性标注与换线提示从任务界面撤下，只在 DSH 查询和按需复制诊断中提供；更新中英文 README 的续传/换线/完整性说明与版本号至 `0.5.4`。
+- 默认 `maxParkedLanes` 从 1 提高到 2；仅影响封存分片保留数量，不改变同线路续传安全边界。
+
+### Thanks
+- 感谢 B 站 UP 主 [赤枭_](https://space.bilibili.com/3546732648466499) 对 `0.5.2` / `0.5.3` 的实测反馈：在真实网络环境下对比两版下载 199 MB 的 `ffmpeg-master-latest-win64-gpl.zip`，记录了经 gh-proxy 下载时尾段停滞后重连或换线进度归零、手动恢复进度、源健康与冷却信息不便观察，以及无摘要与 `latest` 可变资产缺少明确标注等问题。这些反馈直接推动了本版本的手动继续保留进度、续传探针封存旧分片、无摘要换线提示、完整性/`latest` 标注与 DSH 查询详情等改进。
+
+### Verification
+- 0.5.4 回归覆盖：手动继续先复验原线路、同线路探针 200 封存旧分片、无摘要换线通知与强摘要跨线续传、完整性/`latest` 快照标注、轮换封存分片重启恢复、`sizeVerified`/恢复跳选线持久化、DSH 摘要与无长度文案、尾段对冲不记源健康失败、诊断脱敏，以及任务界面不渲染线路/完整性详情且操作按钮顺序不变。
+- 全量 Node 回归 **387 项：386 通过、1 项环境性跳过、0 失败**。
+
 ## 0.5.3 — 2027-01-02
 
 ### Fixed

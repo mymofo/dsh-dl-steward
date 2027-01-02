@@ -8,7 +8,7 @@
 
 **给 DeepSeek Harness Agent 的 HTTP(S) 下载控制面。** 把链接交给 `steward_download`，由下载管家统一处理多连接传输、续传、镜像选线、完整性校验与任务管理，进度就在对话旁。
 
-适用：DSH `0.3.x–0.4.x` · Node.js ≥ 20 · 当前版本 `0.5.3` · MIT
+适用：DSH `0.3.x–0.4.x` · Node.js ≥ 20 · 当前版本 `0.5.4` · MIT
 
 ## 界面
 
@@ -35,14 +35,14 @@
 从 npm 安装（插件市场 / DSH 插件管理器中搜索 `dsh-dl-steward` 亦可）：
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.5.3
+dsh plugin --profile desktop add dsh-dl-steward@0.5.4
 ```
 
 首次安装或升级后若未出现入口，重启一次 DSH。开发时可在源码目录执行 `dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward` 本地挂载。
 
 ### 旧版本更新失败后的恢复（0.5.0–0.5.2）
 
-`0.5.0`–`0.5.2` 已在 npm 标记弃用：这些版本从插件市场自更新时若中途失败，可能残留绑定旧下载服务的安装桥接，使后续安装报 `[下载管家接管插件下载失败] 下载服务已停止`、插件暂时缺失。新安装用户直接安装 `0.5.3` 不受影响；遇到该问题的旧版本用户按以下步骤一次性恢复：
+`0.5.0`–`0.5.2` 已在 npm 标记弃用：这些版本从插件市场自更新时若中途失败，可能残留绑定旧下载服务的安装桥接，使后续安装报 `[下载管家接管插件下载失败] 下载服务已停止`、插件暂时缺失。新安装用户直接安装 `0.5.4` 不受影响；遇到该问题的旧版本用户按以下步骤一次性恢复：
 
 1. 从托盘彻底退出 DSH，确认没有残留的 `DeepSeek Harness` 进程。
 2. 备份并清空中断更新记录（文件路径为 `%USERPROFILE%\.dsh\profiles\desktop\.dsh-market\pending-updates.json`，避免启动时自动装回旧版 `0.5.0`）：
@@ -53,7 +53,7 @@ dsh plugin --profile desktop add dsh-dl-steward@0.5.3
    Set-Content -LiteralPath $pending -Value '{"version":1,"operations":[]}' -Encoding utf8
    ```
 
-3. 重新打开 DSH，在插件市场安装 `dsh-dl-steward` `0.5.3`；或先退出 DSH，用上面的 `dsh plugin --profile desktop add dsh-dl-steward@0.5.3` 命令安装。插件市场目录由第三方 `awesome-dsh-plugin` 每日刷新，发布后若卡片暂仍显示旧版本 `0.5.2`，请不要从该卡片安装，可等次日目录刷新后再装或用命令行指定 `0.5.3`。装好后后续市场更新即恢复正常，无需重复操作。
+3. 重新打开 DSH，在插件市场安装 `dsh-dl-steward` `0.5.4`；或先退出 DSH，用上面的 `dsh plugin --profile desktop add dsh-dl-steward@0.5.4` 命令安装。插件市场目录由第三方 `awesome-dsh-plugin` 每日刷新，发布后若卡片暂仍显示旧版本，请不要从旧卡片安装，可等次日目录刷新后再装或用命令行指定 `0.5.4`。装好后后续市场更新即恢复正常，无需重复操作。
 
 ## 使用
 
@@ -77,6 +77,15 @@ dsh plugin --profile desktop add dsh-dl-steward@0.5.3
 
 普通网页仍可用 `web_fetch` 阅读；GitHub Raw 上明确的纯文本、源码与配置文件也允许直接读取。经验证属于下载的文件响应、明确的二进制/归档/模型等直链，以及远程文件下载命令仍交给下载管家。本机回环里的网页、接口与测试链接不属于远程下载；但带上传、写盘、非 GET/HEAD 方法或访问非回环地址的本地脚本仍受相应规则约束。
 
+## 续传、换线与完整性
+
+- **手动继续优先原线路**：暂停恢复或失败后点击“继续”，只要仍有可续传分片，就先直接复验原线路的 Range/校验器，不再先做全线路测速；只有原线路确实不可用（或任务已经没有可续传字节）时才换线。
+- **探针失败先封存旧分片**：续传探针返回 200 全量、416 拒绝、总大小变化或 ETag/Last-Modified 变化时，旧分片会先封存为待续分片并切换到新分片，不再原地截断；默认最多保留 2 条封存分片。
+- **换线规则**：同线路可续传；无强摘要时跨线路不会拼接字节，换线后新线路从头下载，原线路进度保留并记录换线提示。提供强摘要（调用方 SHA-256/SHA-512，或来源提供的 GitHub Release `digest`、npm `integrity`、PyPI `sha256`、HuggingFace LFS OID）后，才允许跨线路续传。
+- **无摘要与 `latest` 可变资产**：GitHub `digest` 通过官方 API 直连获取，获取失败会退化为无摘要；无摘要但源声明了大小并校验通过的任务在 DSH 查询详情中标注“仅校验大小，未校验内容”；源既未提供长度也未提供摘要（如 chunked 响应）时标注“源未提供长度与摘要，未校验完整性”。GitHub `releases/download/latest/` 等可变资产额外标注“latest 可变资产：换线默认不可续传”，并提示调用方提供 `sha256`。
+- **DSH 查询详情（不在任务界面展示）**：任务界面保持简洁，不渲染线路冷却、源健康或完整性标注；需要排查时在 DSH 中调用 `steward_tasks get` 查看当前线路、各来源健康状态与冷却剩余秒数、待重试倒计时、换线通知、已保留旧线路进度、完整性状态、`sizeVerified` 和 `routeSelectionSkippedForResume` 等详情。`sizeVerified` 与恢复跳选线标志随任务状态持久化，重启后不会丢失；尾段对冲获胜等内部连接让出不记入源健康失败。界面“复制诊断”仍包含脱敏后的 `sourceHealth`、`routeReport`、`routeSelection`、换线通知、续传重置原因和完整性字段。
+- **手动继续与冷却**：手动重试会重新开始本任务的线路健康计数；线路冷却与等待时间可通过 DSH 的 `steward_tasks get` 查询，便于判断等待还是换源。
+
 ## 安全与边界
 
 下载管家是**辅助下载守卫**，不是系统级全量网络接管。设置页与任务接口会返回按当前安装实测的能力，界面按以下三类如实展示：
@@ -90,6 +99,10 @@ dsh plugin --profile desktop add dsh-dl-steward@0.5.3
 - 下载器本身仍**只下载公网 HTTP(S) 文件到授权目录**；拒绝私网、回环及危险重定向是下载器的出站安全规则，与是否放行 Agent 读取本机已有服务是两回事。若 Watt Toolkit 等工具的 Hosts 模式把公网域名映射到本机/内网，默认会通过可信 DoH 回退查询公网 IP，只采用通过公网校验的地址，真实本机/内网目标仍会被拒绝；可用 `STEWARD_DOH_FALLBACK=0` 关闭或 `STEWARD_DOH_ENDPOINTS` 自定义端点。
 - 本机只读放行有边界：只认回环地址的普通 GET/HEAD，不能借本机地址夹带上传、写盘、代理到远程或非只读方法；`steward_local_http` 只读文本、不落盘、不携带凭据，并拒绝二进制/附件/压缩响应及离开回环或降级 HTTPS 的重定向。
 - 面向普通 HTTP(S) 文件；不是 BT、HLS 流媒体嗅探或录制器。
+
+## 致谢
+
+感谢 B 站 UP 主 [赤枭_](https://space.bilibili.com/3546732648466499) 对 `0.5.2` / `0.5.3` 的实测反馈。他在真实网络环境下对比两版下载 199 MB 的 `ffmpeg-master-latest-win64-gpl.zip`，记录了经 gh-proxy 下载时尾段停滞后重连或换线进度归零、手动恢复进度、源健康与冷却信息不便观察，以及无摘要与 `latest` 可变资产缺少明确标注等问题。这些反馈直接推动了 `0.5.4` 的手动继续优先保留原进度、续传探针先封存旧分片、无摘要换线保留旧进度并提示、完整性/`latest` 标注，以及把线路与源健康详情集中到 DSH 查询和诊断中的改进。
 
 ## 开发
 

@@ -428,12 +428,13 @@ test('0.4.4: 有强摘要时坏前缀不得发布，鉴权失败清片后手动�
   } finally { manager.dispose(); await bad.close(); await good.close() }
 })
 
-test('0.4.4: 手动重试重新探测线路，旧线路消失时封存旧进度并让新线路从零开始', async () => {
+test('0.4.4: 手动重试先沿原线路续传；原线路真的不可用才换线、封存旧进度并通知', async () => {
   const payload = crypto.randomBytes(768 * 1024)
   let deadAlive = true
   let deadPartialRequests = 0
+  let deadRequestsAfterResume = 0
   const dead = await startServer((req, res) => {
-    if (!deadAlive) { res.destroy(); return }
+    if (!deadAlive) { deadRequestsAfterResume += 1; res.destroy(); return }
     const m = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range || ''))
     if (!m) { rangeResponse(req, res, payload, '"dead"'); return }
     const start = Number(m[1]); const end = m[2] === '' ? payload.length - 1 : Math.min(payload.length - 1, Number(m[2]))
@@ -476,17 +477,25 @@ test('0.4.4: 手动重试重新探测线路，旧线路消失时封存旧进度�
     assert.ok(parked[0].received >= 4 * 4096)
     assert.equal(parked[0].etag, '"dead"')
     assert.equal(failed.canResume, true)
+    const parkedBytes = parked[0].received
     deadAlive = false
     healthyUp = true
     healthyStarts.length = 0
     manager.resume(task.id)
-    const final = (await manager.wait(task.id, 15000)).tasks[0]
+    const resumed = await manager.wait(task.id, 15000)
+    const final = resumed.tasks[0]
     assert.equal(final.status, 'completed', JSON.stringify(final))
     assert.deepEqual(await fsp.readFile(final.filePath), payload)
     assert.equal(final.verified, false)
-    assert.equal(final.diagnostics.lastRetryReason, 'manual_retry')
     assert.equal(final.diagnostics.routeRound, 1)
-    assert.equal(final.diagnostics.resumeResetReason, 'manual_retry_previous_route_unavailable_lane_parked')
+    assert.equal(final.diagnostics.routeSelectionSkippedForResume, true, '有可续传进度时不应先全线路测速')
+    assert.ok(deadRequestsAfterResume > 0, '手动继续应先直接复验原线路')
+    assert.equal(final.diagnostics.resumeResetReason, 'cross_source_without_caller_sha256_lane_isolated')
+    assert.ok(final.diagnostics.crossSourceRestart, '自动换线应记录可见通知')
+    assert.equal(final.diagnostics.crossSourceRestart.fromHost, new URL(deadUrl).host)
+    assert.equal(final.diagnostics.crossSourceRestart.toHost, new URL(healthyUrl).host)
+    assert.ok(final.diagnostics.crossSourceRestart.preservedBytes >= parkedBytes)
+    assert.equal(final.diagnostics.crossSourceRestart.reason, 'cross_source_without_strong_digest_lane_isolated')
     assert.ok(healthyStarts.length > 0)
     assert.ok(healthyStarts.every((start) => start === 0 || start % (64 * 1024) === 0), '新线路不得续写旧来源的字节：' + healthyStarts.join(','))
     assert.equal((manager.tasks.get(task.id)._parkedLanes || []).length, 0)

@@ -65,10 +65,23 @@ const TASK_OUTPUT_SCHEMA = {
     status: { type: 'string' }, size: { oneOf: [{ type: 'number' }, { type: 'null' }] }, received: { type: 'number' },
     progress: { oneOf: [{ type: 'number' }, { type: 'null' }] }, speed: { type: 'number' }, eta: { oneOf: [{ type: 'number' }, { type: 'null' }] },
     error: { oneOf: [{ type: 'string' }, { type: 'null' }] }, errorCode: { oneOf: [{ type: 'string' }, { type: 'null' }] }, errorAction: { type: 'string' }, retryable: { type: 'boolean' }, nextAction: { type: 'string' }, origin: { type: 'object', additionalProperties: true }, revision: { type: 'number' }, generation: { type: 'number' }, clientRequestId: { type: 'string' }, attempts: { type: 'number' },
-    connections: { type: 'number' }, activeConnections: { type: 'number' }, autoSpeedUp: { type: 'boolean' }, speedLimit: { type: 'number' }, sha256: { oneOf: [{ type: 'string' }, { type: 'null' }] }, verified: { type: 'boolean' }, segments: { type: 'number' },
+    connections: { type: 'number' }, activeConnections: { type: 'number' }, autoSpeedUp: { type: 'boolean' }, speedLimit: { type: 'number' }, sha256: { oneOf: [{ type: 'string' }, { type: 'null' }] }, verified: { type: 'boolean' }, sizeVerified: { type: 'boolean' }, integrityState: { type: 'string' }, digestSource: { type: 'string' }, mutableAsset: { type: 'boolean' }, parkedLaneCount: { type: 'number' }, bestParkedReceived: { type: 'number' }, bestParkedRouteHost: { type: 'string' }, segments: { type: 'number' },
     diagnostics: { type: 'object', additionalProperties: true }, sourceHealth: { type: 'object', additionalProperties: true }, segmentDetails: { type: 'array', items: { type: 'object', additionalProperties: true } },
   },
   additionalProperties: true,
+}
+
+function integrityStateLabel(task) {
+  const state = task && task.integrityState
+  if (!state) return ''
+  if (state === 'verified') return '已通过强摘要校验'
+  if (state === 'pending') return '已有强摘要，待完成后校验'
+  if (state === 'size_only') return '仅校验大小，未校验内容'
+  if (state === 'unverified') {
+    if (task.status === 'completed' && task.sizeVerified === false && !task.digestSource) return '源未提供长度与摘要，未校验完整性'
+    return '未校验完整性'
+  }
+  return state
 }
 
 function taskStatusLine(task) {
@@ -76,6 +89,11 @@ function taskStatusLine(task) {
   const amount = formatBytes(task.received) + (task.size != null ? ' / ' + formatBytes(task.size) : '')
   const where = task.filePath ? ' -> ' + task.filePath : ''
   const verified = task.verified === true ? ' | SHA-256 校验通过' : ''
+  const integrity = !verified && task.status === 'completed' && task.integrityState
+    ? ' | ' + integrityStateLabel(task)
+    : ''
+  const mutable = task.mutableAsset === true ? ' | latest 可变资产（换线不可续）' : ''
+  const parked = task.parkedLaneCount > 0 ? ' | 已保留旧线路进度 ' + formatBytes(task.bestParkedReceived || 0) + (task.bestParkedRouteHost ? '（' + task.bestParkedRouteHost + '）' : '') : ''
   const err = task.error ? ' | 错误' + (task.errorCode ? ' [' + task.errorCode + ']' : '') + ': ' + task.error : ''
   const action = task.errorAction ? ' | 建议: ' + task.errorAction : ''
   const diag = task.diagnostics || {}
@@ -84,7 +102,7 @@ function taskStatusLine(task) {
   let transport = ''
   if (diag.transportMode === 'multi_connection') transport = ' | 多连接 · 活跃 ' + String(task.activeConnections || 0) + ' · 提速' + (diag.autoSpeedUpActive === true ? '已证实' : diag.accelerationState === 'testing' ? '验证中' : '未证实')
   else if (diag.transportMode === 'single_connection') transport = ' | 单流' + (diag.rangeSupported === false ? '（源不支持 Range）' : '')
-  return task.id + ' [' + task.status + ']' + percent + rate + ' ' + amount + transport + origin + where + verified + err + action
+  return task.id + ' [' + task.status + ']' + percent + rate + ' ' + amount + transport + origin + where + verified + integrity + mutable + parked + err + action
 }
 
 const ACCELERATION_REASON_TEXT = {
@@ -127,7 +145,23 @@ function taskDiagnosticsText(task) {
     else if (route.state === 'not_applicable') lines.push('  自动选线：' + (route.reason === 'disabled_by_user' ? '已手动关闭' : '无备用线路或非 GitHub Release'))
   }
   if (d.sha256Source) lines.push('  SHA-256 来源：' + d.sha256Source)
-  if (task.sourceHealth && Object.keys(task.sourceHealth).length > 0) lines.push('  源健康：' + JSON.stringify(task.sourceHealth))
+  if (task.integrityState) lines.push('  完整性：' + integrityStateLabel(task) + '；integrityState=' + task.integrityState + '；sizeVerified=' + (task.sizeVerified === true ? 'true' : 'false') + '；摘要来源 ' + (task.digestSource || '无') + (task.mutableAsset === true ? '；latest 可变资产：内容可能随发布更新，换线默认不可续传，建议调用方提供 SHA-256' : ''))
+  lines.push('  恢复选线：' + (d.routeSelectionSkippedForResume === true ? '已跳过全线路重采样，直接复验原线路（routeSelectionSkippedForResume=true）' : '正常选线，未跳过采样（routeSelectionSkippedForResume=false）'))
+  if (d.resumeResetReason) lines.push('  续传重置：' + d.resumeResetReason + (d.resumeResetPreservedBytes > 0 ? '；旧分片已保留 ' + formatBytes(d.resumeResetPreservedBytes) : ''))
+  if (d.crossSourceRestart && typeof d.crossSourceRestart === 'object') {
+    const n = d.crossSourceRestart
+    lines.push('  自动换线提示：' + String(n.fromHost || '原线路') + ' → ' + String(n.toHost || '新线路') + (n.fromPct != null ? '；原进度 ' + n.fromPct + '%' : '') + (n.preservedBytes > 0 ? ' 已保留 ' + formatBytes(n.preservedBytes) : ' 未保留') + '；当前线路从头下载（无强摘要，换线不可拼接，提供强摘要后可跨线续传）')
+  }
+  if (task.sourceHealth && Object.keys(task.sourceHealth).length > 0) {
+    const now = Date.now()
+    const cooling = Object.keys(task.sourceHealth).map((host) => {
+      const item = task.sourceHealth[host] || {}
+      if (item.openUntil > now) return host + ' 冷却至 ' + new Date(item.openUntil).toLocaleTimeString('zh-CN', { hour12: false }) + '（剩 ' + Math.ceil((item.openUntil - now) / 1000) + ' 秒）'
+      return item.failures > 0 ? host + ' 失败 ' + item.failures + ' 次' + (item.lastError ? '：' + String(item.lastError).slice(0, 120) : '') : ''
+    }).filter(Boolean)
+    if (cooling.length) lines.push('  线路冷却：' + cooling.join('；'))
+    lines.push('  源健康：' + JSON.stringify(task.sourceHealth))
+  }
   return lines.join('\n')
 }
 
@@ -1067,4 +1101,4 @@ export function apply(ctx) {
 }
 
 export { createStewardSdk, StewardSdk, StewardSdkError } from './lib/sdk.js'
-export const __testing = { createDownloadTool, createTasksTool, createTasksHandler, createLocalHttpTool: createLocalHttpToolImpl, settingsPayload, tasksPayload, guardReportFor, updateCheckFailureStatus, prepareSubprocessSpec, installSubprocessGuard, makeNodeOptions, PRELOAD_PATH, GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin, readSettings, updateSettings, wrapPluginManager, resolveOpenTarget, openWithDefaultApp, installPluginDownloadBroker, installHostFetchTakeover, installTakeover, AuditLedger }
+export const __testing = { createDownloadTool, createTasksTool, createTasksHandler, createLocalHttpTool: createLocalHttpToolImpl, taskStatusLine, taskDiagnosticsText, settingsPayload, tasksPayload, guardReportFor, updateCheckFailureStatus, prepareSubprocessSpec, installSubprocessGuard, makeNodeOptions, PRELOAD_PATH, GHD_AUTO_DISABLE_DELAY_MS, scheduleGhdAutoDisable, inspectGhdPlugin, readSettings, updateSettings, wrapPluginManager, resolveOpenTarget, openWithDefaultApp, installPluginDownloadBroker, installHostFetchTakeover, installTakeover, AuditLedger }

@@ -8,7 +8,7 @@
 
 **An HTTP(S) download control plane for DeepSeek Harness agents.** Hand links to `steward_download`; the steward handles multi-connection transfers, resume, mirror selection, integrity checks and task management, with progress right beside the conversation.
 
-Requirements: DSH `0.3.x–0.4.x` · Node.js ≥ 20 · current version `0.5.3` · MIT
+Requirements: DSH `0.3.x–0.4.x` · Node.js ≥ 20 · current version `0.5.4` · MIT
 
 ## Interface
 
@@ -35,14 +35,14 @@ Requirements: DSH `0.3.x–0.4.x` · Node.js ≥ 20 · current version `0.5.3` �
 From npm (or search for `dsh-dl-steward` in the plugin marketplace / DSH plugin manager):
 
 ```powershell
-dsh plugin --profile desktop add dsh-dl-steward@0.5.3
+dsh plugin --profile desktop add dsh-dl-steward@0.5.4
 ```
 
 Restart DSH once if the entry does not appear after first install or upgrade. For development, link a clone with `dsh plugin --profile desktop add link:C:/path/to/dsh-dl-steward`.
 
 ### Recovering after a failed update from 0.5.0–0.5.2
 
-`0.5.0`–`0.5.2` are deprecated on npm: if an in-market self-update fails midway, those versions can leave an install bridge attached to the stopped download service. Later installs then fail with `[下载管家接管插件下载失败] 下载服务已停止` and the plugin may temporarily disappear. New installs of `0.5.3` are unaffected; affected users can recover once with these steps:
+`0.5.0`–`0.5.2` are deprecated on npm: if an in-market self-update fails midway, those versions can leave an install bridge attached to the stopped download service. Later installs then fail with `[下载管家接管插件下载失败] 下载服务已停止` and the plugin may temporarily disappear. New installs of `0.5.4` are unaffected; affected users can recover once with these steps:
 
 1. Fully quit DSH from the tray and confirm no `DeepSeek Harness` process remains.
 2. Back up and clear the interrupted-update record at `%USERPROFILE%\.dsh\profiles\desktop\.dsh-market\pending-updates.json` (otherwise DSH tries to reinstall `0.5.0` on startup):
@@ -53,7 +53,7 @@ Restart DSH once if the entry does not appear after first install or upgrade. Fo
    Set-Content -LiteralPath $pending -Value '{"version":1,"operations":[]}' -Encoding utf8
    ```
 
-3. Reopen DSH and install `dsh-dl-steward` `0.5.3` from the plugin marketplace, or quit DSH and install it with `dsh plugin --profile desktop add dsh-dl-steward@0.5.3`. The marketplace catalog is the third-party `awesome-dsh-plugin` index, refreshed daily: if the card still shows the old `0.5.2` right after a release, do not install from that card; wait for the next catalog refresh or use the explicit `0.5.3` CLI command instead. Later marketplace updates work normally; no repeat of this procedure is needed.
+3. Reopen DSH and install `dsh-dl-steward` `0.5.4` from the plugin marketplace, or quit DSH and install it with `dsh plugin --profile desktop add dsh-dl-steward@0.5.4`. The marketplace catalog is the third-party `awesome-dsh-plugin` index, refreshed daily: if the card still shows an older version right after a release, do not install from that card; wait for the next catalog refresh or use the explicit `0.5.4` CLI command instead. Later marketplace updates work normally; no repeat of this procedure is needed.
 
 ## Usage
 
@@ -77,6 +77,15 @@ Give the agent a download link in chat, or ask it to call `steward_download` dir
 
 Ordinary web pages remain readable through `web_fetch`. Explicit plain-text GitHub Raw documents, source and config files may also be read directly. Responses verified to be file downloads, explicit binary/archive/model direct links and remote download commands still go through the download steward. Loopback pages, APIs and test links are local reads, not remote downloads; local scripts that upload, write files, use non-GET/HEAD methods or reach non-loopback addresses remain subject to the corresponding rules.
 
+## Resume, failover and integrity
+
+- **Manual continue probes the original route first**: after a pause or a failure, clicking Continue with resumable bytes probes the existing route directly instead of re-sampling every route; another route is tried only when the original route is actually unavailable (or no resumable bytes remain).
+- **Park instead of truncating**: if a resume probe gets a full 200, a rejected 416, a new total size, or changed ETag/Last-Modified, the old part is parked as a same-route resumable lane and a fresh part is started; up to two parked lanes are retained by default.
+- **Cross-route rule**: the same route can resume. Without a strong digest, bytes from different routes are never concatenated: switching routes starts the new route from zero, preserves the old route's bytes, and records a failover notice. Cross-route continuation is allowed only with a strong digest (caller SHA-256/SHA-512, or GitHub Release `digest`, npm `integrity`, PyPI `sha256`, HuggingFace LFS OID from the provider).
+- **No digest and mutable `latest` assets**: GitHub `digest` is fetched directly from the official API and silently degrades to no digest on failure. Completed tasks without a digest but with a declared size checked against the file are reported in DSH query details as “仅校验大小，未校验内容”; when the source provided neither a usable length nor a digest (for example a chunked response), the label is “源未提供长度与摘要，未校验完整性”. Mutable assets such as GitHub `releases/download/latest/` are additionally marked “latest 可变资产：换线默认不可续传” and callers are advised to pass `sha256`.
+- **DSH query details (not rendered in the task UI)**: the task UI stays compact and does not show route cooldowns, source health or integrity badges. For troubleshooting, call `steward_tasks get` in DSH to see the active route, per-source health with cooldown time remaining, next retry countdown, failover notice, preserved old-route progress, integrity state, `sizeVerified` and `routeSelectionSkippedForResume`. `sizeVerified` and the resume route-skip flag are persisted with task state so they survive restarts; internal cooperative handoffs such as a winning tail hedge do not count as source-health failures. The UI “copy diagnostics” action still includes redacted `sourceHealth`, `routeReport`, `routeSelection`, failover notice, resume reset reason and integrity fields.
+- **Manual continue and cooldowns**: a manual retry resets this task's source-health counters; inspect cooldowns and wait times through DSH `steward_tasks get` to decide whether to wait or switch routes.
+
 ## Safety and scope
 
 The steward is an **assistive download guard, not an OS-wide network sandbox**. Settings and the task API report capabilities observed in the running installation, and the UI uses three honest levels:
@@ -90,6 +99,10 @@ The steward is an **assistive download guard, not an OS-wide network sandbox**. 
 - The downloader itself still **downloads only public HTTP(S) files into authorized directories**. Rejecting private, loopback and unsafe redirects is an outbound safety rule for downloads, separate from allowing agents to read services already running locally. If a Hosts-mode accelerator such as Watt Toolkit maps a public domain to loopback/private addresses, the downloader defaults to a trusted DoH fallback and accepts only answers that pass the public-address check; real local/private targets remain blocked. Set `STEWARD_DOH_FALLBACK=0` to disable it or `STEWARD_DOH_ENDPOINTS` to customize endpoints.
 - Loopback read allowance is narrow: ordinary GET/HEAD only. It cannot be used to smuggle uploads, disk writes, proxy access to remote hosts or non-read-only methods. `steward_local_http` reads text only, writes no files, sends no user credentials and refuses binaries, attachments, compressed responses, redirects leaving loopback and HTTPS downgrades.
 - Built for ordinary HTTP(S) files, not BitTorrent, HLS sniffing or stream recording.
+
+## Acknowledgements
+
+Thanks to Bilibili creator [赤枭_](https://space.bilibili.com/3546732648466499) for field-testing `0.5.2` and `0.5.3`. Comparing both versions on the same machine, network and URL with a 199 MB `ffmpeg-master-latest-win64-gpl.zip` over gh-proxy, the feedback documented tail stalls where reconnecting or switching routes reset `received`, manual-resume progress, limited visibility of source health and cooldowns, and missing labels for no-digest and mutable `latest` assets. That feedback directly shaped `0.5.4`: manual continue preserves progress first, resume probes park old parts instead of truncating them, no-digest failover keeps old-route progress with a notice, integrity and `latest` labels were added, and route/source-health details moved into DSH queries and diagnostics rather than the task UI.
 
 ## Development
 

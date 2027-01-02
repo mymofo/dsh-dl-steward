@@ -88,6 +88,40 @@ test('task center 2.0: copied diagnostics is useful, versioned and redacts signe
   assert.ok(!text.includes('SECRET'))
   assert.ok(!text.includes('do-not-export'))
   assert.match(text, /<redacted>/)
+  assert.ok(!text.includes('Private'))
+})
+
+test('0.5.4: 线路健康、换线和完整性详情不再渲染到任务界面，复制诊断仍保留字段并脱敏', () => {
+  const raw = buildTaskDiagnostics({
+    id: 'task-054', fileName: 'tool.zip', status: 'completed', received: 200, size: 200, verified: false, sizeVerified: false,
+    integrityState: 'unverified', digestSource: '', mutableAsset: true,
+    parkedLaneCount: 1, bestParkedReceived: 180, bestParkedRouteHost: 'gh-proxy.org',
+    sourceHealth: { 'gh-proxy.org': { successes: 3, failures: 2, openUntil: 123456789, lastError: 'GET https://x/y?token=SECRET failed' } },
+    diagnostics: {
+      routeHost: 'gh-proxy.org',
+      routeSelectionSkippedForResume: true,
+      crossSourceRestart: { at: 1, fromHost: 'gh-proxy.org', toHost: 'gh-proxy.com', fromPct: 90, preservedBytes: 180, reason: 'cross_source_without_strong_digest_lane_isolated' },
+      resumeResetReason: 'range_not_honored_on_resume', resumeResetPreservedBytes: 180, unexpectedSecret: 'do-not-export',
+      routeReport: { state: 'exhausted', selectedHost: 'gh-proxy.org', routes: [{ host: 'gh-proxy.org', state: 'exhausted', errorCode: 'STEWARD_STALL', error: 'https://x?signature=SECRET', attempts: 3, strikes: 2, bytesReceived: 180 }] },
+      routeSelection: { state: 'selected', selectedHost: 'gh-proxy.org', candidates: [{ host: 'gh-proxy.org', reachable: true, bytesPerSec: 1024 }] },
+    },
+  })
+  const parsed = JSON.parse(raw)
+  assert.equal(parsed.diagnostics.routeReport.routes[0].errorCode, 'STEWARD_STALL')
+  assert.equal(parsed.diagnostics.routeSelection.candidates[0].bytesPerSec, 1024)
+  assert.equal(parsed.diagnostics.routeSelectionSkippedForResume, true)
+  assert.equal(parsed.diagnostics.crossSourceRestart.preservedBytes, 180)
+  assert.equal(parsed.sizeVerified, false)
+  assert.equal(parsed.sourceHealth['gh-proxy.org'].openUntil, 123456789)
+  assert.equal(parsed.parkedLaneCount, 1)
+  assert.equal(parsed.mutableAsset, true)
+  assert.equal(parsed.diagnostics.unexpectedSecret, undefined)
+  assert.ok(!raw.includes('SECRET'))
+  assert.ok(!raw.includes('do-not-export'))
+  assert.ok(!raw.includes('https://x'))
+  assert.equal(plugin.__testing.buildRouteHealthLines, undefined)
+  assert.equal(plugin.__testing.buildCrossSourceNotice, undefined)
+  assert.equal(plugin.__testing.buildIntegrityInfoText, undefined)
 })
 
 test('settings form: invalid fields map to inline errors instead of only a generic toast', () => {
